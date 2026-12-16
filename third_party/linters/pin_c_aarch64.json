@@ -3,9 +3,7 @@
   "language": "c",
   "arch": "aarch64",
   "version": "0.1.0",
-  "url": "file:///var/lib/opencode/dev/linters/dist/linters-c-linux-aarch64-v0.1.0.tar.gz",
+  "url": "https://github.com/ChronicCmposer/linters/releases/download/v0.1.0/linters-c-linux-aarch64-v0.1.0.tar.gz",
   "sha256": "4bd8528a4a68c7a07a7b867434d8984f9c6615c41818872208d46d7d4335b352",
-  "strip_prefix": "linters-c-linux-aarch64",
-  "temporary_local_pin": true,
-  "pin_note": "Temporary offline staging pin pending linters v0.1.0 publication; replace the file:// URL with the verified published release URL."
+  "strip_prefix": "linters-c-linux-aarch64"
 }
