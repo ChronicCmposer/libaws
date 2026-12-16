@@ -7,3 +7,24 @@ module(
 # dependencies. Consumers supply libcurl, yyjson, and (separately) the Rust
 # build rules. See COMPATIBILITY.md for tested versions.
 bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+linters = use_extension("//third_party/linters:linters-module-extension.bzl", "linters")
+linters.archive(name = "linters_c_aarch64", pin = "//third_party/linters:pin_c_aarch64.json")
+linters.archive(name = "linters_c_x86_64", pin = "//third_party/linters:pin_c_x86_64.json")
+linters.archive(name = "linters_rust_aarch64", pin = "//third_party/linters:pin_rust_aarch64.json")
+linters.archive(name = "linters_rust_x86_64", pin = "//third_party/linters:pin_rust_x86_64.json")
+linters.archive(name = "linters_starlark_aarch64", pin = "//third_party/linters:pin_starlark_aarch64.json")
+linters.archive(name = "linters_starlark_x86_64", pin = "//third_party/linters:pin_starlark_x86_64.json")
+use_repo(
+    linters,
+    "linters_c_aarch64",
+    "linters_c_x86_64",
+    "linters_rust_aarch64",
+    "linters_rust_x86_64",
+    "linters_starlark_aarch64",
+    "linters_starlark_x86_64",
+)
+
+starlark_files = use_repo_rule("@linters_starlark_aarch64//:rules/starlark/discover.bzl", "starlark_files_repo")
+starlark_files(name = "starlark_lint_files")

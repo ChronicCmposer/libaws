@@ -398,6 +398,12 @@ int libaws_http_send_raw(libaws_ctx *ctx, const char *method, const char *url,
         ctx->http_transport == NULL) {
         return EINVAL;
     }
+    if (ctx->http_transport == libaws_curl_transport) {
+        int rc = libaws_ensure_transport(ctx);
+        if (rc != 0) {
+            return rc;
+        }
+    }
     libaws_resp_free(resp);
     int last_error = EIO;
     for (unsigned attempt = 0; attempt < ctx->max_attempts; attempt++) {

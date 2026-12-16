@@ -137,7 +137,7 @@ static void transport_teardown(libaws_ctx *ctx)
 }
 
 /* Lazily create the reusable handle; http.c owns all libcurl symbols. */
-static int ensure_transport(libaws_ctx *ctx)
+int libaws_ensure_transport(libaws_ctx *ctx)
 {
     if (ctx->curl_ready && ctx->curl != NULL) {
         return 0;
@@ -227,7 +227,7 @@ int libaws_request(libaws_ctx *ctx, const libaws_req *req, libaws_resp *resp)
                                       ctx->request_transport_ud);
     }
     if (ctx->http_transport == libaws_curl_transport) {
-        int rc = ensure_transport(ctx);
+        int rc = libaws_ensure_transport(ctx);
         if (rc != 0) {
             return rc;
         }

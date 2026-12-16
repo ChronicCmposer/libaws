@@ -1,0 +1,8 @@
+load("@linters_rust_aarch64//:rules/rust/lint.bzl", "no_comments_test")
+
+no_comments_test(
+    name = "no_comments",
+    targets = ["//:rust_srcs"],
+    tool = "//third_party/linters:rust_no_comments_tool",
+    runner = "//third_party/linters:rust_gate_runner",
+)

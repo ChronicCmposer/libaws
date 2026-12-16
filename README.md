@@ -1,0 +1,153 @@
+# libaws
+
+Small dependency-injected AWS client library used by `stackctl` and
+`strimserver`. It provides SigV4 signing, a libcurl HTTP transport with bounded
+retries, credential providers (static, profile, IMDSv2), and typed clients for
+EC2, S3, SSM, IAM, CloudFormation, and IMDSv2 identity lookup. The C layer is
+C23/gnu23; a thin `std`-only Rust wrapper lives under `core/rust/src/lib.rs`.
+
+## No vendored C or Rust dependencies
+
+`libaws` ships source only. Its `MODULE.bazel` has exactly two direct module
+dependencies, `rules_cc` and `platforms`. It does **not** declare `curl`,
+`mbedtls`, `yyjson`, `rules_rs`, or any Go/Rust lint-tool module dependency.
+Consumers supply libcurl and yyjson targets and pass them to
+`libaws_cc_library`. See `COMPATIBILITY.md` for tested versions.
+
+## Consumer usage
+
+### C
+
+```starlark
+load("@libaws//:libaws.bzl", "libaws_cc_library")
+
+libaws_cc_library(
+    name = "libaws_c",
+    curl = "@curl//:curl",
+    yyjson = "@yyjson//:yyjson",
+)
+```
+
+`libaws_cc_library` compiles `core/c/src/**/*.c`, exposes the public headers
+under `core/c/include`, and links the caller's `@curl`/`@yyjson` targets. The
+TLS backend is whatever the consumer's curl target uses (for example mbedTLS).
+
+### Rust wrapper
+
+```starlark
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "libaws_rs",
+    srcs = ["@libaws//:rust_srcs"],
+    crate_name = "libaws",
+    edition = "2024",
+    deps = [":libaws_c"],
+)
+```
+
+The wrapper is FFI over the C API and has no external crate dependencies.
+
+### Consumer pin / module-extension pattern
+
+Consumers do not `bazel_dep` on `libaws`. They pin the release archive with a
+JSON file and fetch it through a module extension. See
+`stackctl/third_party/libaws/` and `strimserver/third_party/libaws/` for the
+working implementations. The pin records the archive URL, SHA-256, and strip
+prefix; the extension renders the root `BUILD.bazel` and instantiates
+`libaws_cc_library` with the consumer's `@curl` and `@yyjson` targets.
+
+Example pin:
+
+```json
+{
+  "name": "libaws",
+  "version": "0.1.0",
+  "upstream": "file:///var/lib/opencode/dev/libaws-0.1.0.tar.gz",
+  "sha256": "<archive sha256>",
+  "asset": "libaws-0.1.0.tar.gz",
+  "source_only": true,
+  "strip_prefix": "",
+  "temporary_local_pin": true,
+  "pin_note": "Temporary local artifact pin until the release URL is published."
+}
+```
+
+For a published release, replace `upstream` with the verified `https://` release
+URL, remove `temporary_local_pin`/`pin_note`, and update `sha256`. The extension
+rejects `file:///` URLs unless `temporary_local_pin` is `true`.
+
+## Credential providers and IMDSv2
+
+`libaws_credential_provider` is a vtable injected through
+`libaws_ctx_config.provider`. Built-in providers:
+
+- `libaws_credential_provider_static(...)` — caller-provided keys and optional
+  session token/expiry.
+- `libaws_credential_provider_profile(...)` — reads an AWS credentials profile.
+- `libaws_credential_provider_imdsv2(...)` — IMDSv2 token + instance-role
+  credentials.
+
+IMDSv2 identity helpers (`libaws_imdsv2_get_instance_id`,
+`libaws_imdsv2_get_region`) issue `PUT /latest/api/token` then the metadata GET
+with the token header. The curl transport is initialized lazily on first use by
+both signed requests (`libaws_request`) and raw requests including IMDS
+(`libaws_http_send_raw`), so a fresh context can call the IMDSv2 helpers
+directly. Tests can inject a fake HTTP transport with
+`libaws_ctx_set_http_transport` or `libaws_ctx_set_request_transport`.
+
+## Error and return model
+
+Functions return `0` on success or an errno-style positive code (`EINVAL`,
+`ENOMEM`, `EACCES` for authorization, `EIO`, `ETIMEDOUT`, ...). AWS API calls
+return the parsed error envelope through `libaws_aws_error`
+(`http_status`, `code`, `message`, `request_id`). An HTTP response, including a
+final 4xx/5xx, is a transport success; callers inspect the status and error
+envelope. Retries are bounded and cover 5xx, 429, and transient transport
+errors.
+
+IMDSv2 and dry-run termination example (C API / Rust wrapper):
+
+```rust
+let provider = libaws::Provider::imdsv2(None)?;
+let ctx = libaws::Context::new(libaws::ContextConfig::new().provider(provider))?;
+let instance_id = ctx.imdsv2_instance_id()?;
+let region = ctx.imdsv2_region()?;
+let ec2 = libaws::Ec2Client::new(&ctx, &region)?;
+ec2.terminate_instances_dry_run(&[instance_id.as_str()])?;
+```
+
+`terminate_instances_dry_run` returns success only for AWS's
+`DryRunOperation` error envelope; it never interprets it as a real termination
+and never issues a live `TerminateInstances` call. Real termination uses
+`terminate_instances` with explicit instance IDs.
+
+## Archive layout and release procedure
+
+The release archive sits at the repository root (no top-level wrapper
+directory, `strip_prefix` empty):
+
+- `BUILD.bazel`, `MODULE.bazel`, `libaws.bzl`, `compat.bzl`,
+  `COMPATIBILITY.md`, `VERSION`, `README.md`, `.gitignore`
+- `core/c/**` and `core/rust/**`
+- dev-only lint integration: `third_party/linters/**` and `tools/lint/**`
+  (kept so the source tree is a self-consistent Bazel module; consumers using
+  the pin extension only build `core/**` and `libaws.bzl`)
+
+Build outputs, `.git`, and `MODULE.bazel.lock` are excluded.
+
+1. Commit all source/documentation changes on a clean tree.
+2. Create an annotated `vX.Y.Z` tag matching `VERSION` on the release commit
+   (locally for verification; push/publish only with configured credentials).
+3. Produce and checksum the archive:
+   ```sh
+   tools/release.sh dist
+   ```
+   The script requires a clean tree and a single annotated `vX.Y.Z` tag on
+   `HEAD`, creates `dist/libaws-vX.Y.Z.tar.gz` (or the established
+   `/var/lib/opencode/dev/libaws-<version>.tar.gz` path via the script
+   output), and prints its SHA-256.
+4. Verify the archive contains no build outputs/secrets and that the SHA-256
+   matches the consumer pins. Publish the archive to the configured release
+   channel and replace each consumer pin's URL/SHA-256 with the verified
+   published values.

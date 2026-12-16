@@ -120,6 +120,9 @@ int libaws_http_execute(libaws_ctx *ctx, const libaws_req *req,
  * `headers` is a NULL-terminated array of complete header lines or NULL.
  * Performs bounded retries on transient failures/5xx.
  */
+/* Lazily initialize the default libcurl transport on first use. */
+int libaws_ensure_transport(libaws_ctx *ctx);
+
 int libaws_http_send_raw(libaws_ctx *ctx, const char *method, const char *url,
                          const char *const *headers, const void *body,
                          size_t body_len, libaws_resp *resp);
