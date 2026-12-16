@@ -31,6 +31,11 @@ void libaws_resp_free(libaws_resp *resp)
     memset(resp, 0, sizeof(*resp));
 }
 
+void libaws_string_free(char *string)
+{
+    free(string);
+}
+
 const char *libaws_resp_header(const libaws_resp *resp, const char *name)
 {
     if (resp == NULL || name == NULL) {

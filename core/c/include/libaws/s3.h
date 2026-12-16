@@ -173,7 +173,7 @@ int libaws_s3_get_encryption(libaws_s3_client *client, const char *bucket,
 /* PUT ?lifecycle with a caller-supplied LifecycleConfiguration XML document. */
 int libaws_s3_put_lifecycle(libaws_s3_client *client, const char *bucket, const char *xml);
 
-/* GET ?lifecycle; returns the raw XML document (heap, free with free()). */
+/* GET ?lifecycle; returns the raw XML document (heap, release with libaws_string_free()). */
 int libaws_s3_get_lifecycle(libaws_s3_client *client, const char *bucket, char **xml_out);
 
 /* DELETE ?lifecycle. */

@@ -163,6 +163,9 @@ int libaws_request(libaws_ctx *ctx, const libaws_req *req, libaws_resp *resp);
 /* Release response headers, body and lazily parsed JSON. Safe on zeroed/NULL. */
 void libaws_resp_free(libaws_resp *resp);
 
+/* Release a heap-allocated string returned by a libaws operation. Safe on NULL. */
+void libaws_string_free(char *string);
+
 /* Case-insensitive header lookup; returns the value or NULL. */
 const char *libaws_resp_header(const libaws_resp *resp, const char *name);
 

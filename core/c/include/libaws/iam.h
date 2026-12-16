@@ -56,7 +56,7 @@ typedef struct libaws_iam_key {
 
 /*
  * STS GetCallerIdentity. On success each non-NULL out-param receives a
- * heap-allocated NUL-terminated string owned by the caller (free(3)). Any
+ * heap-allocated NUL-terminated string owned by the caller (libaws_string_free()). Any
  * out-param may be NULL when the caller does not need it. Out-params are
  * untouched on failure.
  */
