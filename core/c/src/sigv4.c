@@ -22,35 +22,82 @@
 #define LIBAWS_SIGV4_TERMINATOR "aws4_request"
 #define LIBAWS_SIGV4_UNSIGNED_PAYLOAD "UNSIGNED-PAYLOAD"
 
-#define CANONICAL_HEADERS_MAX 8192
-#define CANONICAL_REQUEST_MAX 16384
-#define STRING_TO_SIGN_MAX 2048
-#define SCOPE_MAX 512
-
 /* One parsed/normalised header for the extra-header signer. */
 #define LIBAWS_SIGV4_MAX_HEADERS 64
-#define LIBAWS_SIGV4_HEADER_NAME_MAX 128
-#define LIBAWS_SIGV4_HEADER_VALUE_MAX 1024
 
 typedef struct libaws_sigv4_header {
-    char name[LIBAWS_SIGV4_HEADER_NAME_MAX];
-    char value[LIBAWS_SIGV4_HEADER_VALUE_MAX];
+    char *name;
+    char *value;
 } libaws_sigv4_header;
 
-/* Append formatted text to buf at *off, failing loudly on truncation. */
-static int append(char *buf, size_t cap, size_t *off, const char *fmt, ...)
+/* Private growable string buffer used for header assembly. */
+typedef struct sigv4_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+} sigv4_buf;
+
+static void sigv4_buf_free(sigv4_buf *buf)
 {
-    va_list ap;
-    int written;
+    free(buf->data);
+    buf->data = NULL;
+    buf->len = 0;
+    buf->cap = 0;
+}
 
-    va_start(ap, fmt);
-    written = vsnprintf(buf + *off, cap - *off, fmt, ap);
-    va_end(ap);
-
-    if (written < 0 || (size_t)written >= cap - *off) {
+static int sigv4_buf_reserve(sigv4_buf *buf, size_t extra)
+{
+    if (extra > SIZE_MAX - 1 || buf->len > SIZE_MAX - 1 - extra) {
         return -ERANGE;
     }
-    *off += (size_t)written;
+    size_t need = buf->len + extra + 1;
+    if (need <= buf->cap) {
+        return 0;
+    }
+    size_t new_cap = (buf->cap == 0) ? 128 : buf->cap;
+    while (new_cap < need) {
+        if (new_cap > SIZE_MAX / 2) {
+            new_cap = need;
+            break;
+        }
+        new_cap *= 2;
+    }
+    char *grown = realloc(buf->data, new_cap);
+    if (grown == NULL) {
+        return -ENOMEM;
+    }
+    buf->data = grown;
+    buf->cap = new_cap;
+    return 0;
+}
+
+static int sigv4_buf_appendf(sigv4_buf *buf, const char *fmt, ...)
+{
+    va_list ap;
+    va_list ap_copy;
+    int needed;
+    int written;
+    int rc;
+
+    va_start(ap, fmt);
+    va_copy(ap_copy, ap);
+    needed = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (needed < 0) {
+        va_end(ap_copy);
+        return -EINVAL;
+    }
+    rc = sigv4_buf_reserve(buf, (size_t)needed);
+    if (rc != 0) {
+        va_end(ap_copy);
+        return rc;
+    }
+    written = vsnprintf(buf->data + buf->len, buf->cap - buf->len, fmt, ap_copy);
+    va_end(ap_copy);
+    if (written < 0 || written != needed) {
+        return -EINVAL;
+    }
+    buf->len += (size_t)written;
     return 0;
 }
 
@@ -78,10 +125,12 @@ static int is_http_space(char c)
 /*
  * Parse one `"Name: value"` line into `out`: lowercase/trim the name, trim the
  * value and collapse internal runs of spaces to one. Rejects a missing ':' and
- * any CR/LF. Returns 0, -EINVAL or -ERANGE.
+ * any CR/LF. Returns 0, -EINVAL or -ENOMEM.
  */
 static int parse_header_line(const char *line, libaws_sigv4_header *out)
 {
+    out->name = NULL;
+    out->value = NULL;
     if (line == NULL) {
         return -EINVAL;
     }
@@ -108,14 +157,21 @@ static int parse_header_line(const char *line, libaws_sigv4_header *out)
     if (name_len == 0) {
         return -EINVAL;
     }
-    if (name_len >= sizeof(out->name)) {
-        return -ERANGE;
+    char *name = malloc(name_len + 1);
+    if (name == NULL) {
+        return -ENOMEM;
     }
     for (size_t i = 0; i < name_len; i++) {
-        out->name[i] = ascii_lower(name_begin[i]);
+        name[i] = ascii_lower(name_begin[i]);
     }
-    out->name[name_len] = '\0';
+    name[name_len] = '\0';
 
+    size_t raw_value_len = strlen(colon + 1);
+    char *value = malloc(raw_value_len + 1);
+    if (value == NULL) {
+        free(name);
+        return -ENOMEM;
+    }
     size_t value_len = 0;
     int pending_space = 0;
     for (const char *p = colon + 1; *p != '\0'; p++) {
@@ -124,32 +180,49 @@ static int parse_header_line(const char *line, libaws_sigv4_header *out)
             continue;
         }
         if (pending_space && value_len > 0) {
-            if (value_len >= sizeof(out->value) - 1) {
-                return -ERANGE;
-            }
-            out->value[value_len++] = ' ';
+            value[value_len++] = ' ';
         }
         pending_space = 0;
-        if (value_len >= sizeof(out->value) - 1) {
-            return -ERANGE;
-        }
-        out->value[value_len++] = *p;
+        value[value_len++] = *p;
     }
-    out->value[value_len] = '\0';
+    value[value_len] = '\0';
+
+    out->name = name;
+    out->value = value;
     return 0;
 }
 
 /* Copy a trusted fixed header (already lowercase name) without collapsing. */
 static int set_raw_header(libaws_sigv4_header *out, const char *name, const char *value)
 {
+    out->name = NULL;
+    out->value = NULL;
     size_t name_len = strlen(name);
     size_t value_len = strlen(value);
-    if (name_len >= sizeof(out->name) || value_len >= sizeof(out->value)) {
-        return -ERANGE;
+    char *name_copy = malloc(name_len + 1);
+    if (name_copy == NULL) {
+        return -ENOMEM;
     }
-    memcpy(out->name, name, name_len + 1);
-    memcpy(out->value, value, value_len + 1);
+    memcpy(name_copy, name, name_len + 1);
+    char *value_copy = malloc(value_len + 1);
+    if (value_copy == NULL) {
+        free(name_copy);
+        return -ENOMEM;
+    }
+    memcpy(value_copy, value, value_len + 1);
+    out->name = name_copy;
+    out->value = value_copy;
     return 0;
+}
+
+static void free_headers(libaws_sigv4_header *headers, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        free(headers[i].name);
+        free(headers[i].value);
+        headers[i].name = NULL;
+        headers[i].value = NULL;
+    }
 }
 
 static int compare_headers(const void *lhs, const void *rhs)
@@ -173,21 +246,17 @@ static int libaws_sigv4_finish(const char *service, const char *region,
                         char out_authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN])
 {
     const char *payload_hash;
-    char canonical_request[CANONICAL_REQUEST_MAX];
-    char string_to_sign[STRING_TO_SIGN_MAX];
-    char scope[SCOPE_MAX];
+    sigv4_buf canonical_request = {0};
+    sigv4_buf string_to_sign = {0};
+    sigv4_buf scope = {0};
+    sigv4_buf signing_key_seed = {0};
     char request_hash_hex[LIBAWS_CRYPTO_SHA256_DIGEST_LEN * 2 + 1];
     char signature_hex[LIBAWS_CRYPTO_SHA256_DIGEST_LEN * 2 + 1];
-    char signing_key_seed[512];
     uint8_t digest[LIBAWS_CRYPTO_SHA256_DIGEST_LEN];
     uint8_t k_date[LIBAWS_CRYPTO_SHA256_DIGEST_LEN];
     uint8_t k_region[LIBAWS_CRYPTO_SHA256_DIGEST_LEN];
     uint8_t k_service[LIBAWS_CRYPTO_SHA256_DIGEST_LEN];
     uint8_t k_signing[LIBAWS_CRYPTO_SHA256_DIGEST_LEN];
-    size_t request_off = 0;
-    size_t scope_off = 0;
-    size_t sts_off = 0;
-    int seed_len;
     int rc;
     int written;
 
@@ -195,52 +264,63 @@ static int libaws_sigv4_finish(const char *service, const char *region,
                        ? payload_hash_or_NULL_for_unsigned
                        : LIBAWS_SIGV4_UNSIGNED_PAYLOAD;
 
-    rc = append(canonical_request, sizeof(canonical_request), &request_off,
-                "%s\n%s\n%s\n%s\n%s\n%s",
-                method, canonical_uri, canonical_query, canonical_headers,
-                signed_headers, payload_hash);
+    rc = sigv4_buf_appendf(&canonical_request, "%s\n%s\n%s\n%s\n%s\n%s",
+                           method, canonical_uri, canonical_query, canonical_headers,
+                           signed_headers, payload_hash);
     if (rc != 0) {
-        return rc;
+        goto cleanup;
     }
 
-    libaws_crypto_sha256(canonical_request, request_off, digest);
+    libaws_crypto_sha256(canonical_request.data, canonical_request.len, digest);
     encode_hex(digest, sizeof(digest), request_hash_hex);
 
-    rc = append(scope, sizeof(scope), &scope_off, "%s/%s/%s/%s",
-                amz_date_stamp, region, service, LIBAWS_SIGV4_TERMINATOR);
+    rc = sigv4_buf_appendf(&scope, "%s/%s/%s/%s",
+                           amz_date_stamp, region, service, LIBAWS_SIGV4_TERMINATOR);
     if (rc != 0) {
-        return rc;
+        goto cleanup;
     }
 
-    rc = append(string_to_sign, sizeof(string_to_sign), &sts_off,
-                "%s\n%s\n%s\n%s", LIBAWS_SIGV4_ALGORITHM, amz_date, scope, request_hash_hex);
+    rc = sigv4_buf_appendf(&string_to_sign, "%s\n%s\n%s\n%s",
+                           LIBAWS_SIGV4_ALGORITHM, amz_date, scope.data,
+                           request_hash_hex);
     if (rc != 0) {
-        return rc;
+        goto cleanup;
     }
 
-    seed_len = snprintf(signing_key_seed, sizeof(signing_key_seed), "AWS4%s", secret_key);
-    if (seed_len < 0 || (size_t)seed_len >= sizeof(signing_key_seed)) {
-        return -ERANGE;
+    rc = sigv4_buf_appendf(&signing_key_seed, "AWS4%s", secret_key);
+    if (rc != 0) {
+        goto cleanup;
     }
 
-    libaws_crypto_hmac_sha256((const uint8_t *)signing_key_seed, (size_t)seed_len,
-                       amz_date_stamp, strlen(amz_date_stamp), k_date);
+    libaws_crypto_hmac_sha256((const uint8_t *)signing_key_seed.data,
+                              signing_key_seed.len,
+                              amz_date_stamp, strlen(amz_date_stamp), k_date);
     libaws_crypto_hmac_sha256(k_date, sizeof(k_date), region, strlen(region), k_region);
     libaws_crypto_hmac_sha256(k_region, sizeof(k_region), service, strlen(service), k_service);
     libaws_crypto_hmac_sha256(k_service, sizeof(k_service), LIBAWS_SIGV4_TERMINATOR,
-                       strlen(LIBAWS_SIGV4_TERMINATOR), k_signing);
-    libaws_crypto_hmac_sha256(k_signing, sizeof(k_signing), string_to_sign, sts_off, digest);
+                              strlen(LIBAWS_SIGV4_TERMINATOR), k_signing);
+    libaws_crypto_hmac_sha256(k_signing, sizeof(k_signing), string_to_sign.data,
+                              string_to_sign.len, digest);
     encode_hex(digest, sizeof(digest), signature_hex);
 
     written = snprintf(out_authorization, LIBAWS_CRYPTO_SIGV4_AUTH_LEN,
                        "%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-                       LIBAWS_SIGV4_ALGORITHM, access_key, scope, signed_headers, signature_hex);
+                       LIBAWS_SIGV4_ALGORITHM, access_key, scope.data,
+                       signed_headers, signature_hex);
     if (written < 0 || written >= LIBAWS_CRYPTO_SIGV4_AUTH_LEN) {
         out_authorization[0] = '\0';
-        return -ERANGE;
+        rc = -ERANGE;
+        goto cleanup;
     }
 
-    return 0;
+    rc = 0;
+
+cleanup:
+    sigv4_buf_free(&canonical_request);
+    sigv4_buf_free(&string_to_sign);
+    sigv4_buf_free(&scope);
+    sigv4_buf_free(&signing_key_seed);
+    return rc;
 }
 
 /* Shared boundary guard for both public signing entry points. */
@@ -268,8 +348,7 @@ int libaws_sigv4_sign(const char *service, const char *region,
                char out_authorization[512])
 {
     const char *signed_headers;
-    char canonical_headers[CANONICAL_HEADERS_MAX];
-    size_t headers_off = 0;
+    sigv4_buf canonical_headers = {0};
     int rc;
 
     rc = validate_sign_args(service, region, host, method, canonical_uri,
@@ -283,23 +362,28 @@ int libaws_sigv4_sign(const char *service, const char *region,
                          ? "host;x-amz-date;x-amz-security-token"
                          : "host;x-amz-date";
 
-    rc = append(canonical_headers, sizeof(canonical_headers), &headers_off,
-                "host:%s\nx-amz-date:%s\n", host, amz_date);
+    rc = sigv4_buf_appendf(&canonical_headers, "host:%s\nx-amz-date:%s\n",
+                           host, amz_date);
     if (rc != 0) {
-        return rc;
+        goto cleanup;
     }
     if (session_token_or_null != NULL) {
-        rc = append(canonical_headers, sizeof(canonical_headers), &headers_off,
-                    "x-amz-security-token:%s\n", session_token_or_null);
+        rc = sigv4_buf_appendf(&canonical_headers,
+                               "x-amz-security-token:%s\n",
+                               session_token_or_null);
         if (rc != 0) {
-            return rc;
+            goto cleanup;
         }
     }
 
-    return libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
-                        payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
-                        access_key, secret_key, canonical_headers, signed_headers,
-                        out_authorization);
+    rc = libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
+                             payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
+                             access_key, secret_key, canonical_headers.data,
+                             signed_headers, out_authorization);
+
+cleanup:
+    sigv4_buf_free(&canonical_headers);
+    return rc;
 }
 
 int libaws_sigv4_sign_with_headers(const char *service, const char *region,
@@ -312,11 +396,9 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
                             const char *const *extra_headers, size_t extra_header_count,
                             char out_authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN])
 {
-    libaws_sigv4_header headers[LIBAWS_SIGV4_MAX_HEADERS];
-    char canonical_headers[CANONICAL_HEADERS_MAX] = {0};
-    char signed_headers[CANONICAL_HEADERS_MAX] = {0};
-    size_t headers_off = 0;
-    size_t signed_off = 0;
+    libaws_sigv4_header *headers = NULL;
+    sigv4_buf canonical_headers = {0};
+    sigv4_buf signed_headers = {0};
     size_t count = 0;
     int rc;
 
@@ -329,27 +411,36 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
     if (extra_header_count > 0 && extra_headers == NULL) {
         return -EINVAL;
     }
+    if (extra_header_count > LIBAWS_SIGV4_MAX_HEADERS) {
+        return -ERANGE;
+    }
+
+    headers = calloc(LIBAWS_SIGV4_MAX_HEADERS, sizeof(*headers));
+    if (headers == NULL) {
+        return -ENOMEM;
+    }
 
     /* Fixed signed headers. */
-    if ((rc = set_raw_header(&headers[count++], "host", host)) != 0 ||
-        (rc = set_raw_header(&headers[count++], "x-amz-date", amz_date)) != 0) {
-        return rc;
+    rc = set_raw_header(&headers[count++], "host", host);
+    if (rc == 0) {
+        rc = set_raw_header(&headers[count++], "x-amz-date", amz_date);
     }
-    if (session_token_or_null != NULL) {
+    if (rc == 0 && session_token_or_null != NULL) {
         rc = set_raw_header(&headers[count++], "x-amz-security-token", session_token_or_null);
-        if (rc != 0) {
-            return rc;
-        }
+    }
+    if (rc != 0) {
+        goto cleanup;
     }
 
     /* Caller-supplied extra headers. */
     for (size_t i = 0; i < extra_header_count; i++) {
         if (count >= LIBAWS_SIGV4_MAX_HEADERS) {
-            return -ERANGE;
+            rc = -ERANGE;
+            goto cleanup;
         }
         rc = parse_header_line(extra_headers[i], &headers[count]);
         if (rc != 0) {
-            return rc;
+            goto cleanup;
         }
         count++;
     }
@@ -357,25 +448,33 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
     qsort(headers, count, sizeof(headers[0]), compare_headers);
     for (size_t i = 1; i < count; i++) {
         if (strcmp(headers[i - 1].name, headers[i].name) == 0) {
-            return -EINVAL;
+            rc = -EINVAL;
+            goto cleanup;
         }
     }
 
     for (size_t i = 0; i < count; i++) {
-        rc = append(canonical_headers, sizeof(canonical_headers), &headers_off,
-                    "%s:%s\n", headers[i].name, headers[i].value);
+        rc = sigv4_buf_appendf(&canonical_headers, "%s:%s\n",
+                               headers[i].name, headers[i].value);
         if (rc != 0) {
-            return rc;
+            goto cleanup;
         }
-        rc = append(signed_headers, sizeof(signed_headers), &signed_off,
-                    (i == 0) ? "%s" : ";%s", headers[i].name);
+        rc = sigv4_buf_appendf(&signed_headers, (i == 0) ? "%s" : ";%s",
+                               headers[i].name);
         if (rc != 0) {
-            return rc;
+            goto cleanup;
         }
     }
 
-    return libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
-                        payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
-                        access_key, secret_key, canonical_headers, signed_headers,
-                        out_authorization);
+    rc = libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
+                             payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
+                             access_key, secret_key, canonical_headers.data,
+                             signed_headers.data, out_authorization);
+
+cleanup:
+    free_headers(headers, LIBAWS_SIGV4_MAX_HEADERS);
+    free(headers);
+    sigv4_buf_free(&canonical_headers);
+    sigv4_buf_free(&signed_headers);
+    return rc;
 }

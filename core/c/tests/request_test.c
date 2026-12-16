@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +42,23 @@ typedef struct {
     const char *extra_header;   /* "Name: value" line, or NULL */
     int method_must_be_get;
     int unsigned_payload;
+    const char *expected_token;   /* full session token, or NULL for "token-proj" */
 } server_spec;
+
+/* Deterministic synthetic token: repeating safe header-value characters. */
+static const char synthetic_token_pattern[] =
+    "libaws-synthetic-session-token-0123456789-"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ-abcdefghijklmnopqrstuvwxyz";
+
+static void make_synthetic_token(char *out, size_t len)
+{
+    size_t pattern_len = strlen(synthetic_token_pattern);
+
+    for (size_t i = 0; i < len; i++) {
+        out[i] = synthetic_token_pattern[i % pattern_len];
+    }
+    out[len] = '\0';
+}
 
 static const char *ci_strstr(const char *haystack, const char *needle)
 {
@@ -69,10 +86,30 @@ static const char *ci_strstr(const char *haystack, const char *needle)
     return NULL;
 }
 
-static size_t read_headers(int fd, char *buf, size_t cap)
+/* Growable header capture so long session tokens cannot be truncated. */
+static char *read_headers(int fd, size_t *out_len)
 {
+    size_t cap = 4096;
     size_t n = 0;
-    while (n + 1 < cap) {
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        return NULL;
+    }
+    buf[0] = '\0';
+    for (;;) {
+        if (n + 2 >= cap) {
+            if (cap > SIZE_MAX / 2) {
+                free(buf);
+                return NULL;
+            }
+            cap *= 2;
+            char *grown = realloc(buf, cap);
+            if (grown == NULL) {
+                free(buf);
+                return NULL;
+            }
+            buf = grown;
+        }
         ssize_t got = recv(fd, buf + n, cap - 1 - n, 0);
         if (got <= 0) {
             break;
@@ -83,7 +120,8 @@ static size_t read_headers(int fd, char *buf, size_t cap)
             break;
         }
     }
-    return n;
+    *out_len = n;
+    return buf;
 }
 
 static void serve(int listen_fd, const server_spec *spec)
@@ -93,28 +131,46 @@ static void serve(int listen_fd, const server_spec *spec)
         if (fd < 0) {
             _exit(4);
         }
-        char request[8192];
-        read_headers(fd, request, sizeof(request));
+        size_t request_len = 0;
+        char *request = read_headers(fd, &request_len);
+        if (request == NULL) {
+            _exit(4);
+        }
+        (void)request_len;
 
         if (spec->method_must_be_get && strncmp(request, "GET ", 4) != 0) {
             _exit(5);
         }
-        if (ci_strstr(request, "authorization: aws4-hmac-sha256") == NULL ||
-            ci_strstr(request, "credential=akiaproj/") == NULL) {
+        if (ci_strstr(request, "authorization: aws4-hmac-sha256 credential=akiaproj/") == NULL ||
+            ci_strstr(request, "signedheaders=") == NULL ||
+            ci_strstr(request, "signature=") == NULL) {
             _exit(6);
         }
         if (ci_strstr(request, "x-amz-date:") == NULL) {
             _exit(7);
         }
-        if (ci_strstr(request, "x-amz-security-token: token-proj") == NULL) {
+        const char *expected_token = spec->expected_token != NULL
+                                         ? spec->expected_token
+                                         : "token-proj";
+        size_t token_line_len = strlen(expected_token) +
+                                strlen("x-amz-security-token: ") + 3;
+        char *token_line = malloc(token_line_len);
+        if (token_line == NULL) {
             _exit(8);
         }
+        snprintf(token_line, token_line_len, "x-amz-security-token: %s\r\n",
+                 expected_token);
+        if (strstr(request, token_line) == NULL) {
+            _exit(8);
+        }
+        free(token_line);
         if (spec->unsigned_payload) {
             if (ci_strstr(request,
                          "x-amz-content-sha256: unsigned-payload") == NULL) {
                 _exit(9);
             }
         }
+        free(request);
 
         char head[512];
         int head_len = snprintf(head, sizeof(head),
@@ -198,13 +254,13 @@ static void finish_server(pid_t pid)
           "mock server request assertions passed");
 }
 
-static libaws_ctx *make_ctx_for_port(int port)
+static libaws_ctx *make_ctx_for_port_token(int port, const char *session_token)
 {
     char url[64];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d", port);
     libaws_credential_provider provider = {0};
     CHECK(libaws_credential_provider_static(&provider, "AKIAPROJ",
-                                            "secret-proj", "token-proj",
+                                            "secret-proj", session_token,
                                             0) == 0,
           "static provider created");
     libaws_ctx_config config = {0};
@@ -216,6 +272,11 @@ static libaws_ctx *make_ctx_for_port(int port)
         libaws_test_set_backoff(ctx, 0);
     }
     return ctx;
+}
+
+static libaws_ctx *make_ctx_for_port(int port)
+{
+    return make_ctx_for_port_token(port, "token-proj");
 }
 
 static void test_signed_request_roundtrip(void)
@@ -332,11 +393,49 @@ static void test_no_retry_on_client_error(void)
     libaws_ctx_destroy(ctx);
 }
 
+/* A 4096-byte synthetic session token must be transmitted complete and signed. */
+static void test_long_session_token_request(void)
+{
+    char token[4097];
+    make_synthetic_token(token, 4096);
+
+    server_spec spec = {
+        .response_count = 1,
+        .statuses = {200},
+        .body = "{\"ok\":true}",
+        .extra_header = NULL,
+        .method_must_be_get = 1,
+        .unsigned_payload = 0,
+        .expected_token = token,
+    };
+    int port = 0;
+    pid_t pid = start_server(&spec, &port);
+    libaws_ctx *ctx = make_ctx_for_port_token(port, token);
+
+    libaws_resp resp = {0};
+    libaws_req req = {
+        .service = "ec2",
+        .region = "us-east-1",
+        .method = "GET",
+        .path = "/",
+        .query = "Action=DescribeInstances&Version=2016-11-15",
+    };
+    int rc = libaws_request(ctx, &req, &resp);
+    finish_server(pid);
+
+    CHECK(rc == 0, "long-token request returns 0");
+    CHECK(resp.status == 200, "long-token request reaches 200");
+
+    libaws_resp_free(&resp);
+    libaws_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_signed_request_roundtrip();
     test_unsigned_payload_and_retry();
     test_no_retry_on_client_error();
+    test_long_session_token_request();
 
     if (failures != 0) {
         fprintf(stderr, "%d request check(s) failed\n", failures);

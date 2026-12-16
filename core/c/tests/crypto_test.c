@@ -351,6 +351,127 @@ static void test_sigv4_no_extra_headers_matches_legacy(void)
     expect_string("sigv4.no-extra-matches-legacy", extended, legacy);
 }
 
+/* Deterministic synthetic token: repeating safe header-value characters. */
+static const char synthetic_token_pattern[] =
+    "libaws-synthetic-session-token-0123456789-"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ-abcdefghijklmnopqrstuvwxyz";
+
+static void make_synthetic_token(char *out, size_t len)
+{
+    size_t pattern_len = strlen(synthetic_token_pattern);
+
+    for (size_t i = 0; i < len; i++) {
+        out[i] = synthetic_token_pattern[i % pattern_len];
+    }
+    out[len] = '\0';
+}
+
+/*
+ * Long session tokens (observed live 1340 bytes, current AWS max 4096) must
+ * be signed in full with no size cap. Expected Authorization values were
+ * derived independently with Python hmac/hashlib from the same deterministic
+ * synthetic tokens; the final-byte-difference check proves the tail is hashed.
+ */
+static void test_sigv4_long_session_tokens(void)
+{
+    static const char sign_1340[] =
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/s3/"
+        "aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, "
+        "Signature=4ef1f3820c325b1ad213e276fdbd6d6a06b9dc796aea2937f4a19a5feeb1659f";
+    static const char with_1340[] =
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/ec2/"
+        "aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token;"
+        "x-amz-target, "
+        "Signature=f4ab9e258a80e3260cb3e8330c9d7912c0cc7f1511ea9a1c391beb8f9cb0732b";
+    static const char sign_4096[] =
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/s3/"
+        "aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, "
+        "Signature=cd3c68d0fcdb9494db3438a21d3440a6723afba503b37834010c92554b531056";
+    static const char with_4096[] =
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/ec2/"
+        "aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token;"
+        "x-amz-target, "
+        "Signature=616a70054f73e554c0d071a8cff3dd566f001808b9491a3485fc33360762c305";
+    static const char diff_last_4096[] =
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/s3/"
+        "aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, "
+        "Signature=97ad3ff24692982a652f7a4656bcc3948a0cd65078c9d148f3f9940ace4e9e88";
+    static const char empty_hash[] =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const char *extra[] = {"X-Amz-Target: AmazonEC2.DescribeInstances"};
+    char token1340[1341];
+    char token4096[4097];
+    char authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN];
+    int rc;
+
+    make_synthetic_token(token1340, 1340);
+    make_synthetic_token(token4096, 4096);
+
+    rc = libaws_sigv4_sign("s3", "us-east-1", "s3.us-east-1.amazonaws.com", "GET",
+                    "/bucket/key", "", empty_hash, "20150830T123600Z",
+                    "20150830", "AKIDEXAMPLE",
+                    "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token1340,
+                    authorization);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL sigv4.long-token.sign-1340: rc=%d\n", rc);
+        failures++;
+    } else {
+        expect_string("sigv4.long-token.sign-1340", authorization, sign_1340);
+    }
+
+    rc = libaws_sigv4_sign_with_headers(
+        "ec2", "us-east-1", "ec2.us-east-1.amazonaws.com", "GET", "/",
+        "Action=DescribeInstances&Version=2016-11-15", empty_hash,
+        "20150830T123600Z", "20150830", "AKIDEXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token1340, extra, 1,
+        authorization);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL sigv4.long-token.headers-1340: rc=%d\n", rc);
+        failures++;
+    } else {
+        expect_string("sigv4.long-token.headers-1340", authorization, with_1340);
+    }
+
+    rc = libaws_sigv4_sign("s3", "us-east-1", "s3.us-east-1.amazonaws.com", "GET",
+                    "/bucket/key", "", empty_hash, "20150830T123600Z",
+                    "20150830", "AKIDEXAMPLE",
+                    "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token4096,
+                    authorization);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL sigv4.long-token.sign-4096: rc=%d\n", rc);
+        failures++;
+    } else {
+        expect_string("sigv4.long-token.sign-4096", authorization, sign_4096);
+    }
+
+    rc = libaws_sigv4_sign_with_headers(
+        "ec2", "us-east-1", "ec2.us-east-1.amazonaws.com", "GET", "/",
+        "Action=DescribeInstances&Version=2016-11-15", empty_hash,
+        "20150830T123600Z", "20150830", "AKIDEXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token4096, extra, 1,
+        authorization);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL sigv4.long-token.headers-4096: rc=%d\n", rc);
+        failures++;
+    } else {
+        expect_string("sigv4.long-token.headers-4096", authorization, with_4096);
+    }
+
+    /* Change only the final token byte: the signature must change. */
+    token4096[4095] = 'A';
+    rc = libaws_sigv4_sign("s3", "us-east-1", "s3.us-east-1.amazonaws.com", "GET",
+                    "/bucket/key", "", empty_hash, "20150830T123600Z",
+                    "20150830", "AKIDEXAMPLE",
+                    "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", token4096,
+                    authorization);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL sigv4.long-token.tail-diff: rc=%d\n", rc);
+        failures++;
+    } else {
+        expect_string("sigv4.long-token.tail-diff", authorization, diff_last_4096);
+    }
+}
+
 static void test_sigv4_extra_headers_invalid(void)
 {
     char authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN];
@@ -358,14 +479,18 @@ static void test_sigv4_extra_headers_invalid(void)
     const char *empty_name[] = {": value"};
     const char *no_colon[] = {"NoColonHere"};
     const char *cr_name[] = {"X-Amz-Target\r: value"};
+    const char *lf_name[] = {"X-Amz-Target\n: value"};
+    const char *cr_value[] = {"X-Amz-Target: a\rb"};
     const char *lf_value[] = {"X-Amz-Target: a\nb"};
     const char *duplicate[] = {"X-Amz-Target: a", "x-amz-target: b"};
     const char *fixed_duplicate[] = {"Host: other.example.com"};
     const char *const *cases[] = {null_with_count, empty_name, no_colon, cr_name,
-                                  lf_value, duplicate, fixed_duplicate};
-    const size_t counts[] = {1, 1, 1, 1, 1, 2, 1};
+                                  lf_name, cr_value, lf_value, duplicate,
+                                  fixed_duplicate};
+    const size_t counts[] = {1, 1, 1, 1, 1, 1, 1, 2, 1};
     const char *labels[] = {"NULL array with count", "empty name", "missing colon",
-                            "CR in name", "LF in value", "duplicate names",
+                            "CR in name", "LF in name", "CR in value",
+                            "LF in value", "duplicate names",
                             "duplicate of fixed header"};
 
     for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
@@ -419,6 +544,7 @@ int main(void)
     test_sigv4_extra_signed_headers();
     test_sigv4_extra_headers_sort_and_coverage();
     test_sigv4_no_extra_headers_matches_legacy();
+    test_sigv4_long_session_tokens();
     test_sigv4_extra_headers_invalid();
     test_sigv4_invalid_args();
 

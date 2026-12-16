@@ -43,8 +43,11 @@ void libaws_crypto_hmac_sha256(const uint8_t *key, size_t keylen,
  * selects the payload hash line: a real hex SHA-256, or NULL for the literal
  * `UNSIGNED-PAYLOAD`.
  *
- * Returns 0 on success; a non-zero errno-style code on invalid input or when the
- * result would exceed the 512-byte output buffer.
+ * Returns 0 on success. Invalid arguments return -EINVAL, allocation failure
+ * returns -ENOMEM, and -ERANGE is returned (with out_authorization set to the
+ * empty string) when the final Authorization header cannot fit in the 512-byte
+ * output buffer.
+ * Header and session-token sizes are not otherwise capped.
  */
 int libaws_sigv4_sign(const char *service, const char *region,
                const char *host, const char *method, const char *canonical_uri,
@@ -67,8 +70,11 @@ int libaws_sigv4_sign(const char *service, const char *region,
  * `extra_headers` may be NULL only when `extra_header_count` is 0. A NULL array
  * with a non-zero count, an empty or duplicate name (including a duplicate of a
  * fixed header), a missing ':' or a CR/LF in a name or value returns -EINVAL.
- * Returns -ERANGE when the inputs exceed the internal buffers, matching the
- * existing crypto return style (negative errno).
+ * Allocation failure returns -ENOMEM. -ERANGE is returned when more than the
+ * maximum supported 64 headers would be signed, or (with out_authorization set
+ * to the empty string) when the final Authorization header cannot fit in the
+ * 512-byte output buffer. Header and session-token sizes are not otherwise
+ * capped.
  */
 int libaws_sigv4_sign_with_headers(const char *service, const char *region,
                             const char *host, const char *method,
