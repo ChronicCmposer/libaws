@@ -57,25 +57,26 @@ working implementations. The pin records the archive URL, SHA-256, and strip
 prefix; the extension renders the root `BUILD.bazel` and instantiates
 `libaws_cc_library` with the consumer's `@curl` and `@yyjson` targets.
 
-Example pin:
+Example pin using GitHub's auto-generated source archive for a pinned commit
+(no separate release asset upload is required):
 
 ```json
 {
   "name": "libaws",
   "version": "0.1.0",
-  "upstream": "file:///var/lib/opencode/dev/libaws-0.1.0.tar.gz",
+  "upstream": "https://github.com/ChronicCmposer/libaws/archive/<commit-sha>.tar.gz",
   "sha256": "<archive sha256>",
   "asset": "libaws-0.1.0.tar.gz",
   "source_only": true,
-  "strip_prefix": "",
-  "temporary_local_pin": true,
-  "pin_note": "Temporary local artifact pin until the release URL is published."
+  "strip_prefix": "libaws-<commit-sha>"
 }
 ```
 
-For a published release, replace `upstream` with the verified `https://` release
-URL, remove `temporary_local_pin`/`pin_note`, and update `sha256`. The extension
-rejects `file:///` URLs unless `temporary_local_pin` is `true`.
+For a local offline staging build, `upstream` may be a marked temporary
+`file:///` archive with `"temporary_local_pin": true`. For a published source
+tag/commit archive, remove `temporary_local_pin`/`pin_note`, update `sha256`,
+and set `strip_prefix` to the archive's top-level directory (`libaws-<ref>`).
+The extension rejects `file:///` URLs unless `temporary_local_pin` is `true`.
 
 ## Credential providers and IMDSv2
 
