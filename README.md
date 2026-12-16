@@ -63,10 +63,10 @@ Example pin using GitHub's auto-generated source archive for a pinned commit
 ```json
 {
   "name": "libaws",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "upstream": "https://github.com/ChronicCmposer/libaws/archive/<commit-sha>.tar.gz",
   "sha256": "<archive sha256>",
-  "asset": "libaws-0.1.0.tar.gz",
+  "asset": "libaws-0.1.1.tar.gz",
   "source_only": true,
   "strip_prefix": "libaws-<commit-sha>"
 }
@@ -122,6 +122,11 @@ ec2.terminate_instances_dry_run(&[instance_id.as_str()])?;
 `DryRunOperation` error envelope; it never interprets it as a real termination
 and never issues a live `TerminateInstances` call. Real termination uses
 `terminate_instances` with explicit instance IDs.
+
+## Release history
+
+- `v0.1.1` — patch release: documents source-archive pinning; refreshes linter pins and release metadata.
+- `v0.1.0` — initial release.
 
 ## Archive layout and release procedure
 
