@@ -1,0 +1,25 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "c_srcs",
+    srcs = glob(["core/c/src/**/*.c"]),
+)
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["core/rust/src/**/*.rs"]),
+)
+
+cc_library(
+    name = "c_includes",
+    hdrs = glob(["core/c/include/libaws/**/*.h"]),
+    includes = ["core/c/include"],
+)
+
+exports_files([
+    "COMPATIBILITY.md",
+    "compat.bzl",
+    "libaws.bzl",
+])
