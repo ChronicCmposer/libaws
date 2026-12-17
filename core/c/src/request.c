@@ -17,6 +17,136 @@
 #include <string.h>
 #include <time.h>
 
+static void extract_operation(const void *body, size_t body_len, char *out,
+                              size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (body == NULL || body_len == 0) {
+        snprintf(out, cap, "%s", "none");
+        return;
+    }
+    const char *cursor = body;
+    const char *end = cursor + body_len;
+    while (cursor < end) {
+        const char *next = memchr(cursor, '&', (size_t)(end - cursor));
+        size_t seg_len = next != NULL ? (size_t)(next - cursor)
+                                      : (size_t)(end - cursor);
+        if (seg_len > 7 && memcmp(cursor, "Action=", 7) == 0) {
+            size_t written = 0;
+            for (size_t i = 7; i < seg_len && written + 1 < cap; i++) {
+                unsigned char c = (unsigned char)cursor[i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+                    c == '.') {
+                    out[written++] = (char)c;
+                } else {
+                    break;
+                }
+            }
+            if (written > 0) {
+                out[written] = '\0';
+                return;
+            }
+        }
+        if (next == NULL) {
+            break;
+        }
+        cursor = next + 1;
+    }
+    snprintf(out, cap, "%s", "none");
+}
+
+static const char *response_request_id(const libaws_resp *resp)
+{
+    const char *id = libaws_resp_header(resp, "x-amzn-RequestId");
+    if (id == NULL || id[0] == '\0') {
+        id = libaws_resp_header(resp, "x-amz-request-id");
+    }
+    return (id != NULL && id[0] != '\0') ? id : "none";
+}
+
+static void log_request_failure_before_response(const libaws_req *req,
+                                                const char *url, int rc)
+{
+    char operation[96];
+    extract_operation(req->body, req->body_len, operation, sizeof(operation));
+    fprintf(stderr,
+            "libaws: request failed service=%s operation=%s method=%s url=%s "
+            "response_status=none rc=%d\n",
+            req->service, operation, req->method, url, rc);
+}
+
+static void log_request_response(const libaws_req *req,
+                                 const libaws_resp *resp)
+{
+    char operation[96];
+    extract_operation(req->body, req->body_len, operation, sizeof(operation));
+    fprintf(stderr,
+            "libaws: request ok service=%s operation=%s method=%s "
+            "http_status=%ld request_id=%s body_len=%zu\n",
+            req->service, operation, req->method, resp->status,
+            response_request_id(resp), resp->body_len);
+}
+
+static void log_retry_decision(unsigned attempt, unsigned max_attempts,
+                               int has_status, long status, int rc,
+                               int retryable, unsigned backoff_ms,
+                               const char *reason)
+{
+    char status_buf[32];
+    char rc_buf[32];
+    snprintf(status_buf, sizeof(status_buf), "%s",
+             has_status ? "" : "none");
+    if (has_status) {
+        snprintf(status_buf, sizeof(status_buf), "%ld", status);
+    }
+    snprintf(rc_buf, sizeof(rc_buf), "%s", has_status ? "none" : "");
+    if (!has_status) {
+        snprintf(rc_buf, sizeof(rc_buf), "%d", rc);
+    }
+    fprintf(stderr,
+            "libaws: request retry attempt=%u/%u status=%s rc=%s "
+            "retryable=%s backoff_ms=%u reason=%s\n",
+            attempt, max_attempts, status_buf, rc_buf,
+            retryable ? "true" : "false", backoff_ms, reason);
+}
+
+static void transport_retry_reason(int rc, int retryable, int exhausted,
+                                   char *out, size_t cap)
+{
+    if (retryable && exhausted) {
+        snprintf(out, cap, "%s", "attempts_exhausted");
+        return;
+    }
+    const char *name = libaws_errno_name(rc);
+    char lower[32];
+    size_t len = strlen(name);
+    if (len >= sizeof(lower)) {
+        len = sizeof(lower) - 1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    lower[len] = '\0';
+    snprintf(out, cap, "transport_%s", lower);
+}
+
+static const char *status_retry_reason(long status, int retryable,
+                                       int will_retry)
+{
+    if (!retryable) {
+        return "status_not_retryable";
+    }
+    if (!will_retry) {
+        return "attempts_exhausted";
+    }
+    return status == 429 ? "status_429" : "status_5xx";
+}
+
 /*
  * Only genuinely transient transport failures may consume another attempt.
  * Permanent errors (bad arguments, permission, protocol) would fail the same
@@ -355,25 +485,55 @@ int libaws_http_execute(libaws_ctx *ctx, const libaws_req *req, libaws_resp *res
             .headers = (const char *const *)headers,
         };
         rc = transport(ctx, &call, resp, ud);
-        free(url);
-        free(host);
         free_lines(headers);
 
         if (rc != 0) {
             last_error = rc;
-            if (transport_error_retryable(rc) &&
-                attempt + 1 < ctx->max_attempts) {
-                sleep_ms(libaws_backoff_ms(ctx->backoff_base_ms, (int)attempt));
+            int retryable = transport_error_retryable(rc);
+            int will_retry = retryable && attempt + 1 < ctx->max_attempts;
+            unsigned backoff = will_retry
+                                   ? libaws_backoff_ms(ctx->backoff_base_ms,
+                                                       (int)attempt)
+                                   : 0;
+            char reason[64];
+            transport_retry_reason(rc, retryable, !will_retry, reason,
+                                   sizeof(reason));
+            log_retry_decision(attempt + 1, ctx->max_attempts, 0, 0, rc,
+                               retryable, backoff, reason);
+            if (will_retry) {
+                free(url);
+                free(host);
+                sleep_ms(backoff);
                 continue;
             }
+            log_request_failure_before_response(req, url, rc);
+            free(url);
+            free(host);
             libaws_resp_free(resp);
             return last_error;
         }
+        free(url);
+        free(host);
 
-        if (libaws_should_retry(resp->status) &&
-            attempt + 1 < ctx->max_attempts) {
-            sleep_ms(libaws_backoff_ms(ctx->backoff_base_ms, (int)attempt));
-            continue;
+        int status_retryable = libaws_should_retry(resp->status);
+        if (status_retryable) {
+            int will_retry = attempt + 1 < ctx->max_attempts;
+            unsigned backoff = will_retry
+                                   ? libaws_backoff_ms(ctx->backoff_base_ms,
+                                                       (int)attempt)
+                                   : 0;
+            log_retry_decision(attempt + 1, ctx->max_attempts, 1,
+                               resp->status, 0, 1, backoff,
+                               status_retry_reason(resp->status, 1,
+                                                   will_retry));
+            if (will_retry) {
+                sleep_ms(backoff);
+                continue;
+            }
+        } else if (resp->status >= 300) {
+            log_retry_decision(attempt + 1, ctx->max_attempts, 1,
+                               resp->status, 0, 0, 0,
+                               status_retry_reason(resp->status, 0, 0));
         }
 
         long delta = 0;
@@ -384,6 +544,7 @@ int libaws_http_execute(libaws_ctx *ctx, const libaws_req *req, libaws_resp *res
                     delta < 0 ? -delta : delta,
                     delta < 0 ? "behind" : "ahead of");
         }
+        log_request_response(req, resp);
         return 0;
     }
 
@@ -419,18 +580,43 @@ int libaws_http_send_raw(libaws_ctx *ctx, const char *method, const char *url,
         int rc = ctx->http_transport(ctx, &call, resp, ctx->http_transport_ud);
         if (rc != 0) {
             last_error = rc;
-            if (transport_error_retryable(rc) &&
-                attempt + 1 < ctx->max_attempts) {
-                sleep_ms(libaws_backoff_ms(ctx->backoff_base_ms, (int)attempt));
+            int retryable = transport_error_retryable(rc);
+            int will_retry = retryable && attempt + 1 < ctx->max_attempts;
+            unsigned backoff = will_retry
+                                   ? libaws_backoff_ms(ctx->backoff_base_ms,
+                                                       (int)attempt)
+                                   : 0;
+            char reason[64];
+            transport_retry_reason(rc, retryable, !will_retry, reason,
+                                   sizeof(reason));
+            log_retry_decision(attempt + 1, ctx->max_attempts, 0, 0, rc,
+                               retryable, backoff, reason);
+            if (will_retry) {
+                sleep_ms(backoff);
                 continue;
             }
             libaws_resp_free(resp);
             return rc;
         }
-        if (libaws_should_retry(resp->status) &&
-            attempt + 1 < ctx->max_attempts) {
-            sleep_ms(libaws_backoff_ms(ctx->backoff_base_ms, (int)attempt));
-            continue;
+        int status_retryable = libaws_should_retry(resp->status);
+        if (status_retryable) {
+            int will_retry = attempt + 1 < ctx->max_attempts;
+            unsigned backoff = will_retry
+                                   ? libaws_backoff_ms(ctx->backoff_base_ms,
+                                                       (int)attempt)
+                                   : 0;
+            log_retry_decision(attempt + 1, ctx->max_attempts, 1,
+                               resp->status, 0, 1, backoff,
+                               status_retry_reason(resp->status, 1,
+                                                   will_retry));
+            if (will_retry) {
+                sleep_ms(backoff);
+                continue;
+            }
+        } else if (resp->status >= 300) {
+            log_retry_decision(attempt + 1, ctx->max_attempts, 1,
+                               resp->status, 0, 0, 0,
+                               status_retry_reason(resp->status, 0, 0));
         }
         return 0;
     }

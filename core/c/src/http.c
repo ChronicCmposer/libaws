@@ -11,8 +11,11 @@
 
 #include <curl/curl.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #define LIBAWS_CONNECT_TIMEOUT_SEC 5L
 #define LIBAWS_TOTAL_TIMEOUT_SEC 30L
@@ -121,6 +124,104 @@ static int map_curl_error(CURLcode code)
     }
 }
 
+static long long monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static void copy_url_host(const char *url, char *out, size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    const char *scheme = url != NULL ? strstr(url, "://") : NULL;
+    const char *authority = scheme != NULL ? scheme + 3 : url;
+    if (authority == NULL) {
+        snprintf(out, cap, "%s", "(unknown)");
+        return;
+    }
+    size_t len = strcspn(authority, "/?#");
+    const char *at = memchr(authority, '@', len);
+    if (at != NULL) {
+        len -= (size_t)(at - authority) + 1;
+        authority = at + 1;
+    }
+    if (len == 0) {
+        snprintf(out, cap, "%s", "(unknown)");
+        return;
+    }
+    if (len >= cap) {
+        len = cap - 1;
+    }
+    memcpy(out, authority, len);
+    out[len] = '\0';
+}
+
+static void effective_ca_bundle(CURL *handle, const libaws_ctx *ctx,
+                                const char **bundle_out)
+{
+    if (ctx->ca_bundle_path != NULL && ctx->ca_bundle_path[0] != '\0') {
+        *bundle_out = ctx->ca_bundle_path;
+        return;
+    }
+#if defined(LIBCURL_VERSION_NUM) && LIBCURL_VERSION_NUM >= 0x075400
+    char *ca_info = NULL;
+    if (curl_easy_getinfo(handle, CURLINFO_CAINFO, &ca_info) == CURLE_OK &&
+        ca_info != NULL) {
+        *bundle_out = ca_info;
+        return;
+    }
+#endif
+#ifdef CURL_CA_BUNDLE
+    *bundle_out = CURL_CA_BUNDLE;
+#else
+    *bundle_out = "";
+#endif
+}
+
+static void effective_ca_path(CURL *handle, const char *bundle, char *out,
+                              size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+#if defined(LIBCURL_VERSION_NUM) && LIBCURL_VERSION_NUM >= 0x075400
+    char *ca_path = NULL;
+    if (curl_easy_getinfo(handle, CURLINFO_CAPATH, &ca_path) == CURLE_OK &&
+        ca_path != NULL && ca_path[0] != '\0') {
+        snprintf(out, cap, "%s", ca_path);
+        return;
+    }
+#endif
+    if (bundle != NULL && bundle[0] != '\0') {
+        const char *slash = strrchr(bundle, '/');
+        if (slash != NULL) {
+            if (slash == bundle) {
+                snprintf(out, cap, "%s", "/");
+            } else {
+                size_t len = (size_t)(slash - bundle);
+                if (len >= cap) {
+                    len = cap - 1;
+                }
+                memcpy(out, bundle, len);
+                out[len] = '\0';
+            }
+            return;
+        }
+    }
+    snprintf(out, cap, "%s", "(none)");
+}
+
+static int path_readable(const char *path)
+{
+    return path != NULL && path[0] != '\0' && access(path, R_OK) == 0;
+}
+
 static void transport_teardown(libaws_ctx *ctx)
 {
     if (ctx->curl != NULL) {
@@ -204,12 +305,45 @@ int libaws_curl_transport(libaws_ctx *ctx, const libaws_http_attempt *attempt,
                          (curl_off_t)attempt->body_len);
     }
 
+    const char *ca_bundle = "";
+    effective_ca_bundle(handle, ctx, &ca_bundle);
+    char ca_path[512];
+    effective_ca_path(handle, ca_bundle, ca_path, sizeof(ca_path));
+    int ca_exists = path_readable(ca_bundle);
+    if (!ctx->transport_config_logged) {
+        fprintf(stderr,
+                "libaws: http config url=%s ca_bundle=%s ca_bundle_exists=%d "
+                "ca_path=%s\n",
+                attempt->url, ca_bundle[0] != '\0' ? ca_bundle : "(none)",
+                ca_exists, ca_path);
+        if (!ca_exists) {
+            fprintf(stderr,
+                    "libaws: WARN CA bundle %s is missing or unreadable; "
+                    "HTTPS certificate verification will fail\n",
+                    ca_bundle[0] != '\0' ? ca_bundle : "(none)");
+        }
+        ctx->transport_config_logged = 1;
+    }
+
+    long long started_ms = monotonic_ms();
     CURLcode perform = curl_easy_perform(handle);
+    long long elapsed_ms = monotonic_ms() - started_ms;
     curl_slist_free_all(headers);
 
     if (perform != CURLE_OK) {
+        int mapped = map_curl_error(perform);
+        char host[256];
+        copy_url_host(attempt->url, host, sizeof(host));
+        fprintf(stderr,
+                "libaws: transport error method=%s host=%s curl_code=%d "
+                "curl_error=\"%s\" rc=%s(%d) elapsed_ms=%lld ca_bundle=%s "
+                "ca_bundle_exists=%d\n",
+                attempt->method, host, (int)perform,
+                curl_easy_strerror(perform), libaws_errno_name(mapped), mapped,
+                elapsed_ms, ca_bundle[0] != '\0' ? ca_bundle : "(none)",
+                ca_exists);
         clear_headers(resp);
-        return map_curl_error(perform);
+        return mapped;
     }
     long status = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status);

@@ -125,6 +125,7 @@ and never issues a live `TerminateInstances` call. Real termination uses
 
 ## Release history
 
+- `v0.1.3` — patch release: diagnostic logging for libcurl transport/CA configuration, TLS errors, retry decisions, SigV4 stages, IMDS credentials, and EC2 DryRun failures; logs remain secret-redacted.
 - `v0.1.2` — patch release: dynamic SigV4 canonical/string-to-sign/scope buffers so long session tokens and headers are no longer capped at 1024 bytes; adds 1340-byte and 4096-byte synthetic-token and end-to-end request regression tests.
 - `v0.1.1` — patch release: documents source-archive pinning; refreshes linter pins and release metadata.
 - `v0.1.0` — initial release.

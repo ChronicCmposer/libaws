@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int failures;
 
@@ -115,6 +116,59 @@ static int fake_send(libaws_ctx *aws, const libaws_req *req, libaws_resp *resp, 
 
 /* aws_ctx is opaque and never dereferenced by the fake transport. */
 static char fake_aws_storage;
+
+typedef struct {
+    int saved_fd;
+    int read_fd;
+    char buf[16384];
+    size_t len;
+} log_capture;
+
+static int capture_begin(log_capture *cap)
+{
+    fflush(stderr);
+    int fds[2];
+    if (pipe(fds) != 0) {
+        return -1;
+    }
+    cap->saved_fd = dup(STDERR_FILENO);
+    if (cap->saved_fd < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (dup2(fds[1], STDERR_FILENO) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        close(cap->saved_fd);
+        return -1;
+    }
+    close(fds[1]);
+    cap->read_fd = fds[0];
+    cap->len = 0;
+    cap->buf[0] = '\0';
+    return 0;
+}
+
+static void capture_end(log_capture *cap)
+{
+    fflush(stderr);
+    dup2(cap->saved_fd, STDERR_FILENO);
+    close(cap->saved_fd);
+    for (;;) {
+        if (cap->len + 1 >= sizeof(cap->buf)) {
+            break;
+        }
+        ssize_t got = read(cap->read_fd, cap->buf + cap->len,
+                           sizeof(cap->buf) - 1 - cap->len);
+        if (got <= 0) {
+            break;
+        }
+        cap->len += (size_t)got;
+    }
+    cap->buf[cap->len] = '\0';
+    close(cap->read_fd);
+}
 
 static libaws_ec2_client *make_client(fake_transport *fake)
 {
@@ -595,6 +649,75 @@ static void test_terminate_dry_run(fake_transport *fake)
     libaws_ec2_client_free(client);
 }
 
+static void test_dry_run_logging(fake_transport *fake)
+{
+    memset(fake, 0, sizeof *fake);
+    fake->fail_with = EIO;
+    libaws_ec2_client *client = make_client(fake);
+    if (client == NULL) {
+        return;
+    }
+    const char *ids[] = {"i-1"};
+    libaws_aws_error error;
+    log_capture cap;
+
+    CHECK(capture_begin(&cap) == 0, "stderr capture starts");
+    int rc = libaws_ec2_terminate_instances_dry_run(client, ids, 1, &error);
+    capture_end(&cap);
+    CHECK(rc == EIO, "dry-run transport failure propagates EIO");
+    CHECK(strstr(cap.buf,
+                 "libaws: ec2 TerminateInstances dry-run failed: rc=5 (EIO) "
+                 "http_status=none code=none message=none request_id=none "
+                 "dry_run_confirmed=0") != NULL,
+          "pre-response dry-run failure log line");
+
+    memset(fake, 0, sizeof *fake);
+    fake->steps[0] = (fake_step){
+        .status = 412,
+        .body = "<Response><Errors><Error><Code>DryRunOperation</Code>"
+                "<Message>Request would have succeeded, but DryRun flag is set."
+                "</Message></Error></Errors></Response>",
+    };
+    fake->step_count = 1;
+    CHECK(capture_begin(&cap) == 0, "stderr capture starts for confirmation");
+    rc = libaws_ec2_terminate_instances_dry_run(client, ids, 1, &error);
+    capture_end(&cap);
+    CHECK(rc == 0, "DryRunOperation still returns 0");
+    CHECK(strstr(cap.buf,
+                 "libaws: ec2 TerminateInstances dry-run confirmed: "
+                 "http_status=412 code=DryRunOperation") != NULL,
+          "DryRunOperation confirmation log line");
+
+    char long_body[320];
+    memset(long_body, 'A', sizeof(long_body) - 1);
+    memcpy(long_body, "<Response>", 10);
+    const char tail[] = "SECRET_TAIL</Response>";
+    memcpy(long_body + sizeof(long_body) - 1 - (sizeof(tail) - 1), tail,
+           sizeof(tail) - 1);
+    long_body[sizeof(long_body) - 1] = '\0';
+    memset(fake, 0, sizeof *fake);
+    fake->steps[0] = (fake_step){.status = 200, .body = long_body};
+    fake->step_count = 1;
+    CHECK(capture_begin(&cap) == 0, "stderr capture starts for unexpected 2xx");
+    rc = libaws_ec2_terminate_instances_dry_run(client, ids, 1, &error);
+    capture_end(&cap);
+    CHECK(rc == EIO, "unexpected 2xx dry-run maps to EIO");
+    CHECK(strstr(cap.buf,
+                 "libaws: ec2 TerminateInstances dry-run unexpected 2xx: "
+                 "http_status=200") != NULL,
+          "unexpected 2xx log line");
+    CHECK(strstr(cap.buf, "body_prefix=") != NULL,
+          "unexpected 2xx logs bounded body prefix");
+    CHECK(strstr(cap.buf, "SECRET_TAIL") == NULL,
+          "unexpected 2xx body prefix is bounded");
+    CHECK(strstr(cap.buf,
+                 "libaws: ec2 TerminateInstances dry-run failed: rc=5 (EIO) "
+                 "http_status=200 code=none message=none") != NULL,
+          "2xx final failure line includes status");
+
+    libaws_ec2_client_free(client);
+}
+
 static void test_describe_images(fake_transport *fake)
 {
     memset(fake, 0, sizeof *fake);
@@ -914,6 +1037,7 @@ int main(void)
     test_describe_instances(&fake);
     test_terminate_instances(&fake);
     test_terminate_dry_run(&fake);
+    test_dry_run_logging(&fake);
     test_describe_images(&fake);
     test_console_output(&fake);
     test_tags(&fake);

@@ -12,6 +12,31 @@
 #include <string.h>
 #include <time.h>
 
+const char *libaws_errno_name(int code)
+{
+    switch (code) {
+    case EIO: return "EIO";
+    case ETIMEDOUT: return "ETIMEDOUT";
+    case ECONNREFUSED: return "ECONNREFUSED";
+    case ECONNRESET: return "ECONNRESET";
+    case ENOMEM: return "ENOMEM";
+    case EINVAL: return "EINVAL";
+    case EACCES: return "EACCES";
+    case ENOENT: return "ENOENT";
+    case EBADMSG: return "EBADMSG";
+    case EFBIG: return "EFBIG";
+    case EOVERFLOW: return "EOVERFLOW";
+    case EPIPE: return "EPIPE";
+    case ENETDOWN: return "ENETDOWN";
+    case ENETUNREACH: return "ENETUNREACH";
+    case EHOSTUNREACH: return "EHOSTUNREACH";
+    case EAGAIN: return "EAGAIN";
+    case EINTR: return "EINTR";
+    case ERANGE: return "ERANGE";
+    default: return "ERRNO";
+    }
+}
+
 static int copy_optional(char **dst, const char *src)
 {
     if (src == NULL || src[0] == '\0') {

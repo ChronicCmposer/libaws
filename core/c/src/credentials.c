@@ -414,6 +414,39 @@ static int64_t parse_iso8601_utc(const char *text)
     return epoch > 0 ? (int64_t)epoch : 0;
 }
 
+static void copy_safe_role_name(const char *role, char *out, size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    if (role == NULL || role[0] == '\0') {
+        snprintf(out, cap, "%s", "(none)");
+        return;
+    }
+    for (const char *p = role; *p != '\0'; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x21 || c > 0x7e || c == '"' || c == '\\') {
+            snprintf(out, cap, "%s", "(unsafe)");
+            return;
+        }
+    }
+    snprintf(out, cap, "%s", role);
+}
+
+static void format_access_key_suffix(const char *access_key, char *out,
+                                     size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    size_t len = access_key != NULL ? strlen(access_key) : 0;
+    if (len < 8) {
+        snprintf(out, cap, "%s", "(hidden)");
+        return;
+    }
+    snprintf(out, cap, "%s", access_key + len - 4);
+}
+
 static int imds_get_credentials(libaws_ctx *ctx, void *opaque,
                                 libaws_credential *out, char *err,
                                 size_t err_cap)
@@ -455,6 +488,8 @@ static int imds_get_credentials(libaws_ctx *ctx, void *opaque,
         return EBADMSG;
     }
 
+    char role_name[256];
+    copy_safe_role_name(role_body, role_name, sizeof(role_name));
     char path[512];
     int need = snprintf(path, sizeof(path),
                         "/latest/meta-data/iam/security-credentials/%s",
@@ -516,6 +551,17 @@ static int imds_get_credentials(libaws_ctx *ctx, void *opaque,
     }
     rc = libaws_credential_set(out, access, secret, session,
                                parse_iso8601_utc(expiration));
+    if (rc == 0) {
+        char suffix[16];
+        format_access_key_suffix(access, suffix, sizeof(suffix));
+        fprintf(stderr,
+                "libaws: imds credentials loaded role=%s access_key_suffix=%s "
+                "session_token_len=%zu expiry=%s\n",
+                role_name, suffix,
+                session != NULL ? strlen(session) : 0,
+                expiration != NULL && expiration[0] != '\0' ? expiration
+                                                               : "none");
+    }
     yyjson_doc_free(doc);
     if (rc != 0) {
         libaws_credential_set_error(err, err_cap, "out of memory");

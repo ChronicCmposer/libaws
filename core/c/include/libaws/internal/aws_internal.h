@@ -34,6 +34,7 @@ struct libaws_ctx {
     long total_timeout_sec;
     void *curl;          /* persistent CURL* for connection reuse */
     int curl_ready;
+    int transport_config_logged;
     int (*abort_fn)(void *user);
     void *abort_ud;
     void (*transport_teardown)(libaws_ctx *ctx);
@@ -49,6 +50,9 @@ struct libaws_ctx {
 
 /* Cached-credential access: refreshes from the provider when needed. */
 int libaws_ctx_ensure_credentials(libaws_ctx *ctx);
+
+/* Stable symbolic name for an errno-style code (e.g. EIO); never NULL. */
+const char *libaws_errno_name(int code);
 
 /* Read `[profile]` from an AWS credentials INI file (generic helper). */
 int libaws_ini_read_profile(const char *path, const char *profile,

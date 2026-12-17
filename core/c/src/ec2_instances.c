@@ -8,6 +8,7 @@
  */
 
 #include "libaws/internal/ec2_internal.h"
+#include "libaws/internal/aws_internal.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -386,6 +387,77 @@ static int validate_terminate_ids(const char *const *instance_ids,
     return 0;
 }
 
+static const char *response_request_id_or_none(const libaws_resp *response)
+{
+    if (response == NULL) {
+        return "none";
+    }
+    const char *id = libaws_resp_header(response, "x-amzn-RequestId");
+    if (id == NULL || id[0] == '\0') {
+        id = libaws_resp_header(response, "x-amz-request-id");
+    }
+    return (id != NULL && id[0] != '\0') ? id : "none";
+}
+
+static void bounded_body_prefix(const char *body, size_t body_len, char *out,
+                                size_t cap)
+{
+    if (cap == 0) {
+        return;
+    }
+    if (body == NULL || body_len == 0) {
+        out[0] = '\0';
+        return;
+    }
+    size_t limit = body_len < cap - 1 ? body_len : cap - 1;
+    size_t written = 0;
+    for (size_t i = 0; i < limit && written + 1 < cap; i++) {
+        unsigned char c = (unsigned char)body[i];
+        if (c >= 0x20 && c <= 0x7e && c != '"' && c != '\\') {
+            out[written++] = (char)c;
+        } else {
+            out[written++] = '.';
+        }
+    }
+    out[written] = '\0';
+}
+
+static void log_dry_run_failure(int rc, const libaws_resp *response,
+                                const libaws_aws_error *info)
+{
+    char status_buf[32];
+    const char *code = "none";
+    const char *message = "none";
+    const char *request_id = "none";
+
+    if (response != NULL && response->status != 0) {
+        snprintf(status_buf, sizeof(status_buf), "%ld", response->status);
+    } else if (info != NULL && info->http_status != 0) {
+        snprintf(status_buf, sizeof(status_buf), "%ld", info->http_status);
+    } else {
+        snprintf(status_buf, sizeof(status_buf), "%s", "none");
+    }
+    if (info != NULL) {
+        if (info->code[0] != '\0') {
+            code = info->code;
+        }
+        if (info->message[0] != '\0') {
+            message = info->message;
+        }
+        if (info->request_id[0] != '\0') {
+            request_id = info->request_id;
+        }
+    }
+    if (strcmp(request_id, "none") == 0 && response != NULL) {
+        request_id = response_request_id_or_none(response);
+    }
+    fprintf(stderr,
+            "libaws: ec2 TerminateInstances dry-run failed: rc=%d (%s) "
+            "http_status=%s code=%s message=%s request_id=%s "
+            "dry_run_confirmed=0\n",
+            rc, libaws_errno_name(rc), status_buf, code, message, request_id);
+}
+
 int libaws_ec2_terminate_instances_dry_run(libaws_ec2_client *client,
                                            const char *const *instance_ids,
                                            size_t instance_id_count,
@@ -395,49 +467,69 @@ int libaws_ec2_terminate_instances_dry_run(libaws_ec2_client *client,
         memset(error_out, 0, sizeof(*error_out));
     }
     if (client == NULL) {
+        log_dry_run_failure(EINVAL, NULL, NULL);
         return EINVAL;
     }
     int rc = validate_terminate_ids(instance_ids, instance_id_count);
     if (rc != 0) {
+        log_dry_run_failure(rc, NULL, NULL);
         return rc;
     }
 
     libaws_ec2_params params;
     libaws_ec2_params_init(&params);
     rc = build_terminate_request(instance_ids, instance_id_count, 1, &params);
-    if (rc == 0) {
+    if (rc != 0) {
+        log_dry_run_failure(rc, NULL, NULL);
+    } else {
         libaws_resp response = {0};
+        libaws_aws_error info = {0};
+        int have_info = 0;
         rc = libaws_ec2_call_raw(client, &params, &response);
         if (rc == 0) {
             if (response.status >= 200 && response.status < 300) {
                 /* DryRun=true should never succeed with 2xx; treat as an
                  * unexpected response and never as authorization. */
+                char prefix[129];
+                bounded_body_prefix(response.body, response.body_len, prefix,
+                                    sizeof(prefix));
+                const char *rid = response_request_id_or_none(&response);
+                fprintf(stderr,
+                        "libaws: ec2 TerminateInstances dry-run unexpected 2xx: "
+                        "http_status=%ld request_id=%s body_prefix=\"%s\"\n",
+                        response.status, rid, prefix);
+                info.http_status = response.status;
+                snprintf(info.request_id, sizeof(info.request_id), "%s", rid);
+                have_info = 1;
                 rc = EIO;
             } else {
-                libaws_aws_error info;
                 (void)libaws_resp_error_info(&response, &info);
+                have_info = 1;
                 if (error_out != NULL) {
                     *error_out = info;
                 }
                 if (strcmp(info.code, "DryRunOperation") == 0) {
                     rc = 0;
+                    fprintf(stderr,
+                            "libaws: ec2 TerminateInstances dry-run confirmed: "
+                            "http_status=%ld code=%s request_id=%s "
+                            "dry_run_confirmed=1\n",
+                            info.http_status,
+                            info.code[0] != '\0' ? info.code : "DryRunOperation",
+                            info.request_id[0] != '\0' ? info.request_id
+                                                        : "none");
                 } else if (strcmp(info.code, "UnauthorizedOperation") == 0) {
                     rc = EACCES;
                 } else {
                     rc = LIBAWS_EC2_ERR_AWS_API;
                 }
-                if (rc != 0) {
-                    fprintf(stderr,
-                            "libaws: ec2 TerminateInstances dry-run failed: "
-                            "%s%s%s (HTTP %ld, request id %s)\n",
-                            info.code[0] != '\0' ? info.code : "HTTP error",
-                            info.message[0] != '\0' ? ": " : "",
-                            info.message,
-                            info.http_status,
-                            info.request_id[0] != '\0' ? info.request_id
-                                                       : "unknown");
-                }
             }
+            if (rc != 0) {
+                log_dry_run_failure(rc, &response,
+                                    have_info ? &info : NULL);
+            }
+        } else {
+            log_dry_run_failure(rc, NULL, NULL);
         }
         libaws_resp_free(&response);
     }

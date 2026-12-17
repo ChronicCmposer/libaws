@@ -24,6 +24,9 @@
 
 /* One parsed/normalised header for the extra-header signer. */
 #define LIBAWS_SIGV4_MAX_HEADERS 64
+#define LIBAWS_SIGV4_LARGE_TOKEN_BYTES 1024
+#define LIBAWS_SIGV4_LARGE_HEADER_BYTES 4096
+#define LIBAWS_SIGV4_LARGE_ALLOC_BYTES 8192
 
 typedef struct libaws_sigv4_header {
     char *name;
@@ -36,6 +39,33 @@ typedef struct sigv4_buf {
     size_t len;
     size_t cap;
 } sigv4_buf;
+
+static void sigv4_set_stage(const char **stage_out, const char *stage)
+{
+    if (stage_out != NULL) {
+        *stage_out = stage;
+    }
+}
+
+static void sigv4_log_diagnostic(const char *event, int rc,
+                                 const char *stage, size_t token_len,
+                                 size_t allocated_bytes, size_t header_bytes)
+{
+    fprintf(stderr,
+            "libaws: sigv4 signing %s rc=%d stage=%s token_len=%zu "
+            "allocated_bytes=%zu header_bytes=%zu\n",
+            event, rc, stage != NULL ? stage : "unknown", token_len,
+            allocated_bytes, header_bytes);
+}
+
+static int sigv4_inputs_unusually_large(size_t token_len,
+                                        size_t allocated_bytes,
+                                        size_t header_bytes)
+{
+    return token_len > LIBAWS_SIGV4_LARGE_TOKEN_BYTES ||
+           header_bytes > LIBAWS_SIGV4_LARGE_HEADER_BYTES ||
+           allocated_bytes > LIBAWS_SIGV4_LARGE_ALLOC_BYTES;
+}
 
 static void sigv4_buf_free(sigv4_buf *buf)
 {
@@ -243,7 +273,8 @@ static int libaws_sigv4_finish(const char *service, const char *region,
                         const char *amz_date, const char *amz_date_stamp,
                         const char *access_key, const char *secret_key,
                         const char *canonical_headers, const char *signed_headers,
-                        char out_authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN])
+                        char out_authorization[LIBAWS_CRYPTO_SIGV4_AUTH_LEN],
+                        const char **stage_out, size_t *allocated_bytes_out)
 {
     const char *payload_hash;
     sigv4_buf canonical_request = {0};
@@ -263,7 +294,11 @@ static int libaws_sigv4_finish(const char *service, const char *region,
     payload_hash = (payload_hash_or_NULL_for_unsigned != NULL)
                        ? payload_hash_or_NULL_for_unsigned
                        : LIBAWS_SIGV4_UNSIGNED_PAYLOAD;
+    if (allocated_bytes_out != NULL) {
+        *allocated_bytes_out = 0;
+    }
 
+    sigv4_set_stage(stage_out, "canonical_request");
     rc = sigv4_buf_appendf(&canonical_request, "%s\n%s\n%s\n%s\n%s\n%s",
                            method, canonical_uri, canonical_query, canonical_headers,
                            signed_headers, payload_hash);
@@ -274,12 +309,14 @@ static int libaws_sigv4_finish(const char *service, const char *region,
     libaws_crypto_sha256(canonical_request.data, canonical_request.len, digest);
     encode_hex(digest, sizeof(digest), request_hash_hex);
 
+    sigv4_set_stage(stage_out, "scope");
     rc = sigv4_buf_appendf(&scope, "%s/%s/%s/%s",
                            amz_date_stamp, region, service, LIBAWS_SIGV4_TERMINATOR);
     if (rc != 0) {
         goto cleanup;
     }
 
+    sigv4_set_stage(stage_out, "string_to_sign");
     rc = sigv4_buf_appendf(&string_to_sign, "%s\n%s\n%s\n%s",
                            LIBAWS_SIGV4_ALGORITHM, amz_date, scope.data,
                            request_hash_hex);
@@ -287,6 +324,7 @@ static int libaws_sigv4_finish(const char *service, const char *region,
         goto cleanup;
     }
 
+    sigv4_set_stage(stage_out, "signing_key");
     rc = sigv4_buf_appendf(&signing_key_seed, "AWS4%s", secret_key);
     if (rc != 0) {
         goto cleanup;
@@ -303,6 +341,7 @@ static int libaws_sigv4_finish(const char *service, const char *region,
                               string_to_sign.len, digest);
     encode_hex(digest, sizeof(digest), signature_hex);
 
+    sigv4_set_stage(stage_out, "authorization");
     written = snprintf(out_authorization, LIBAWS_CRYPTO_SIGV4_AUTH_LEN,
                        "%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
                        LIBAWS_SIGV4_ALGORITHM, access_key, scope.data,
@@ -313,9 +352,14 @@ static int libaws_sigv4_finish(const char *service, const char *region,
         goto cleanup;
     }
 
+    sigv4_set_stage(stage_out, "done");
     rc = 0;
 
 cleanup:
+    if (allocated_bytes_out != NULL) {
+        *allocated_bytes_out = canonical_request.cap + string_to_sign.cap +
+                               scope.cap + signing_key_seed.cap;
+    }
     sigv4_buf_free(&canonical_request);
     sigv4_buf_free(&string_to_sign);
     sigv4_buf_free(&scope);
@@ -349,12 +393,20 @@ int libaws_sigv4_sign(const char *service, const char *region,
 {
     const char *signed_headers;
     sigv4_buf canonical_headers = {0};
+    const char *stage = "validate";
+    size_t allocated_bytes = 0;
+    size_t finish_allocated = 0;
+    size_t token_len = session_token_or_null != NULL
+                           ? strlen(session_token_or_null)
+                           : 0;
+    size_t header_bytes = 0;
     int rc;
 
     rc = validate_sign_args(service, region, host, method, canonical_uri,
                             canonical_query, amz_date, amz_date_stamp, access_key,
                             secret_key, out_authorization);
     if (rc != 0) {
+        sigv4_log_diagnostic("failed", rc, stage, token_len, 0, 0);
         return rc;
     }
 
@@ -362,6 +414,7 @@ int libaws_sigv4_sign(const char *service, const char *region,
                          ? "host;x-amz-date;x-amz-security-token"
                          : "host;x-amz-date";
 
+    sigv4_set_stage(&stage, "canonical_headers");
     rc = sigv4_buf_appendf(&canonical_headers, "host:%s\nx-amz-date:%s\n",
                            host, amz_date);
     if (rc != 0) {
@@ -376,13 +429,26 @@ int libaws_sigv4_sign(const char *service, const char *region,
         }
     }
 
+    sigv4_set_stage(&stage, "signing");
     rc = libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
                              payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
                              access_key, secret_key, canonical_headers.data,
-                             signed_headers, out_authorization);
+                             signed_headers, out_authorization, &stage,
+                             &finish_allocated);
+    allocated_bytes += finish_allocated;
 
 cleanup:
+    header_bytes = canonical_headers.len;
+    allocated_bytes += canonical_headers.cap;
     sigv4_buf_free(&canonical_headers);
+    if (rc != 0) {
+        sigv4_log_diagnostic("failed", rc, stage, token_len, allocated_bytes,
+                             header_bytes);
+    } else if (sigv4_inputs_unusually_large(token_len, allocated_bytes,
+                                            header_bytes)) {
+        sigv4_log_diagnostic("large-input", rc, stage, token_len,
+                             allocated_bytes, header_bytes);
+    }
     return rc;
 }
 
@@ -399,6 +465,13 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
     libaws_sigv4_header *headers = NULL;
     sigv4_buf canonical_headers = {0};
     sigv4_buf signed_headers = {0};
+    const char *stage = "validate";
+    size_t allocated_bytes = 0;
+    size_t finish_allocated = 0;
+    size_t token_len = session_token_or_null != NULL
+                           ? strlen(session_token_or_null)
+                           : 0;
+    size_t header_bytes = 0;
     size_t count = 0;
     int rc;
 
@@ -406,21 +479,29 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
                             canonical_query, amz_date, amz_date_stamp, access_key,
                             secret_key, out_authorization);
     if (rc != 0) {
+        sigv4_log_diagnostic("failed", rc, stage, token_len, 0, 0);
         return rc;
     }
     if (extra_header_count > 0 && extra_headers == NULL) {
+        sigv4_log_diagnostic("failed", -EINVAL, "extra_headers", token_len, 0,
+                             0);
         return -EINVAL;
     }
     if (extra_header_count > LIBAWS_SIGV4_MAX_HEADERS) {
+        sigv4_log_diagnostic("failed", -ERANGE, "extra_headers", token_len, 0,
+                             0);
         return -ERANGE;
     }
 
     headers = calloc(LIBAWS_SIGV4_MAX_HEADERS, sizeof(*headers));
     if (headers == NULL) {
+        sigv4_log_diagnostic("failed", -ENOMEM, "header_allocation", token_len,
+                             0, 0);
         return -ENOMEM;
     }
 
     /* Fixed signed headers. */
+    sigv4_set_stage(&stage, "fixed_headers");
     rc = set_raw_header(&headers[count++], "host", host);
     if (rc == 0) {
         rc = set_raw_header(&headers[count++], "x-amz-date", amz_date);
@@ -433,6 +514,7 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
     }
 
     /* Caller-supplied extra headers. */
+    sigv4_set_stage(&stage, "extra_headers");
     for (size_t i = 0; i < extra_header_count; i++) {
         if (count >= LIBAWS_SIGV4_MAX_HEADERS) {
             rc = -ERANGE;
@@ -445,6 +527,7 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
         count++;
     }
 
+    sigv4_set_stage(&stage, "canonical_headers");
     qsort(headers, count, sizeof(headers[0]), compare_headers);
     for (size_t i = 1; i < count; i++) {
         if (strcmp(headers[i - 1].name, headers[i].name) == 0) {
@@ -466,15 +549,36 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
         }
     }
 
+    sigv4_set_stage(&stage, "signing");
     rc = libaws_sigv4_finish(service, region, method, canonical_uri, canonical_query,
                              payload_hash_or_NULL_for_unsigned, amz_date, amz_date_stamp,
                              access_key, secret_key, canonical_headers.data,
-                             signed_headers.data, out_authorization);
+                             signed_headers.data, out_authorization, &stage,
+                             &finish_allocated);
+    allocated_bytes += finish_allocated;
 
 cleanup:
+    header_bytes = canonical_headers.len;
+    allocated_bytes += canonical_headers.cap + signed_headers.cap;
+    for (size_t i = 0; i < LIBAWS_SIGV4_MAX_HEADERS; i++) {
+        if (headers[i].name != NULL) {
+            allocated_bytes += strlen(headers[i].name) + 1;
+        }
+        if (headers[i].value != NULL) {
+            allocated_bytes += strlen(headers[i].value) + 1;
+        }
+    }
     free_headers(headers, LIBAWS_SIGV4_MAX_HEADERS);
     free(headers);
     sigv4_buf_free(&canonical_headers);
     sigv4_buf_free(&signed_headers);
+    if (rc != 0) {
+        sigv4_log_diagnostic("failed", rc, stage, token_len, allocated_bytes,
+                             header_bytes);
+    } else if (sigv4_inputs_unusually_large(token_len, allocated_bytes,
+                                            header_bytes)) {
+        sigv4_log_diagnostic("large-input", rc, stage, token_len,
+                             allocated_bytes, header_bytes);
+    }
     return rc;
 }

@@ -95,6 +95,59 @@ static int headers_contain(const fake_state *st, const char *needle)
     return strstr(st->headers, needle) != NULL;
 }
 
+typedef struct {
+    int saved_fd;
+    int read_fd;
+    char buf[16384];
+    size_t len;
+} log_capture;
+
+static int capture_begin(log_capture *cap)
+{
+    fflush(stderr);
+    int fds[2];
+    if (pipe(fds) != 0) {
+        return -1;
+    }
+    cap->saved_fd = dup(STDERR_FILENO);
+    if (cap->saved_fd < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (dup2(fds[1], STDERR_FILENO) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        close(cap->saved_fd);
+        return -1;
+    }
+    close(fds[1]);
+    cap->read_fd = fds[0];
+    cap->len = 0;
+    cap->buf[0] = '\0';
+    return 0;
+}
+
+static void capture_end(log_capture *cap)
+{
+    fflush(stderr);
+    dup2(cap->saved_fd, STDERR_FILENO);
+    close(cap->saved_fd);
+    for (;;) {
+        if (cap->len + 1 >= sizeof(cap->buf)) {
+            break;
+        }
+        ssize_t got = read(cap->read_fd, cap->buf + cap->len,
+                           sizeof(cap->buf) - 1 - cap->len);
+        if (got <= 0) {
+            break;
+        }
+        cap->len += (size_t)got;
+    }
+    cap->buf[cap->len] = '\0';
+    close(cap->read_fd);
+}
+
 static void test_signed_request_headers(void)
 {
     libaws_ctx *ctx = make_ctx();
@@ -271,6 +324,60 @@ static void test_transport_error_retry_and_exhaustion(void)
     libaws_ctx_destroy(ctx);
 }
 
+static void test_logging_and_redaction(void)
+{
+    libaws_ctx *ctx = make_ctx();
+    const char *body = "Action=TerminateInstances&Version=2016-11-15&DryRun=true";
+    libaws_req req = {
+        .service = "ec2",
+        .region = "us-east-1",
+        .method = "POST",
+        .path = "/",
+        .body = body,
+        .body_len = strlen(body),
+    };
+
+    fake_state failing = {.error_count = 1, .error_errno = EIO};
+    libaws_resp resp = {0};
+    log_capture cap;
+    CHECK(capture_begin(&cap) == 0, "stderr capture starts");
+    int rc = libaws_http_execute(ctx, &req, &resp, fake_transport, &failing);
+    capture_end(&cap);
+    CHECK(rc == EIO, "transport EIO propagated");
+    CHECK(strstr(cap.buf,
+                 "libaws: request retry attempt=1/6 status=none rc=5 "
+                 "retryable=false backoff_ms=0 reason=transport_eio") != NULL,
+          "non-retryable transport log line");
+    CHECK(strstr(cap.buf,
+                 "libaws: request failed service=ec2 "
+                 "operation=TerminateInstances method=POST "
+                 "url=https://ec2.us-east-1.amazonaws.com/ "
+                 "response_status=none rc=5") != NULL,
+          "pre-response failure log line");
+    CHECK(strstr(cap.buf, "secret-proj") == NULL, "secret key not logged");
+    CHECK(strstr(cap.buf, "token-proj") == NULL, "session token not logged");
+    CHECK(strstr(cap.buf, "AKIAPROJ") == NULL, "full access key not logged");
+    libaws_resp_free(&resp);
+
+    fake_state ok = {.status_count = 1, .statuses = {200}};
+    resp = (libaws_resp){0};
+    CHECK(capture_begin(&cap) == 0, "stderr capture starts for success");
+    rc = libaws_http_execute(ctx, &req, &resp, fake_transport, &ok);
+    capture_end(&cap);
+    CHECK(rc == 0, "successful request returns 0");
+    CHECK(strstr(cap.buf,
+                 "libaws: request ok service=ec2 "
+                 "operation=TerminateInstances method=POST "
+                 "http_status=200 request_id=none body_len=13") != NULL,
+          "success response log line");
+    CHECK(strstr(cap.buf, "secret-proj") == NULL,
+          "secret key not logged on success");
+    CHECK(strstr(cap.buf, "token-proj") == NULL,
+          "session token not logged on success");
+    libaws_resp_free(&resp);
+    libaws_ctx_destroy(ctx);
+}
+
 static void test_argument_validation(void)
 {
     libaws_ctx *ctx = make_ctx();
@@ -300,6 +407,7 @@ int main(void)
     test_unsigned_payload_retry();
     test_no_retry_on_4xx();
     test_transport_error_retry_and_exhaustion();
+    test_logging_and_redaction();
     test_argument_validation();
 
     if (failures != 0) {
