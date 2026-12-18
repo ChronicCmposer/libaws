@@ -17,6 +17,11 @@ pub const LIBAWS_ERROR_MESSAGE_MAX: usize = 512;
 pub const LIBAWS_REQUEST_ID_MAX: usize = 128;
 pub const LIBAWS_EC2_ERR_AWS_API: i32 = 121;
 pub const LIBAWS_SSM_ERR_AWS_API: i32 = 121;
+pub const LIBAWS_CLOUDFRONT_ERR_AWS_API: i32 = 121;
+pub const LIBAWS_CLOUDFRONT_INVALIDATION_ID_MAX: usize = 129;
+pub const LIBAWS_CLOUDFRONT_STATUS_MAX: usize = 32;
+pub const LIBAWS_CLOUDFRONT_CREATE_TIME_MAX: usize = 64;
+pub const LIBAWS_CLOUDFRONT_CALLER_REFERENCE_MAX: usize = 129;
 
 #[repr(C)]
 struct LibawsCtx {
@@ -31,6 +36,20 @@ struct LibawsEc2Client {
 #[repr(C)]
 struct LibawsSsmClient {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+struct LibawsCloudfrontClient {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct LibawsCloudfrontInvalidation {
+    id: [c_char; LIBAWS_CLOUDFRONT_INVALIDATION_ID_MAX],
+    status: [c_char; LIBAWS_CLOUDFRONT_STATUS_MAX],
+    create_time: [c_char; LIBAWS_CLOUDFRONT_CREATE_TIME_MAX],
+    caller_reference: [c_char; LIBAWS_CLOUDFRONT_CALLER_REFERENCE_MAX],
+    completed: c_int,
 }
 
 #[repr(C)]
@@ -290,6 +309,35 @@ unsafe extern "C" {
         out: *mut LibawsSsmParameter,
     ) -> c_int;
     fn libaws_ssm_parameter_free(parameter: *mut LibawsSsmParameter);
+
+    fn libaws_cloudfront_client_init(
+        out: *mut *mut LibawsCloudfrontClient,
+        aws: *mut LibawsCtx,
+    ) -> c_int;
+    fn libaws_cloudfront_client_free(client: *mut LibawsCloudfrontClient);
+    fn libaws_cloudfront_create_invalidation(
+        client: *mut LibawsCloudfrontClient,
+        distribution_id: *const c_char,
+        caller_reference: *const c_char,
+        paths: *const *const c_char,
+        path_count: usize,
+        out: *mut LibawsCloudfrontInvalidation,
+    ) -> c_int;
+    fn libaws_cloudfront_get_invalidation(
+        client: *mut LibawsCloudfrontClient,
+        distribution_id: *const c_char,
+        invalidation_id: *const c_char,
+        out: *mut LibawsCloudfrontInvalidation,
+    ) -> c_int;
+    fn libaws_cloudfront_wait_for_invalidation(
+        client: *mut LibawsCloudfrontClient,
+        distribution_id: *const c_char,
+        invalidation_id: *const c_char,
+        attempts: c_int,
+        interval_sec: c_int,
+        timed_out: *mut c_int,
+        out: *mut LibawsCloudfrontInvalidation,
+    ) -> c_int;
 
 }
 
@@ -1137,6 +1185,153 @@ impl Drop for SsmClient {
     }
 }
 
+/// CloudFront invalidation as returned by CreateInvalidation/GetInvalidation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudFrontInvalidation {
+    pub id: String,
+    pub status: String,
+    pub create_time: String,
+    pub caller_reference: String,
+    pub completed: bool,
+}
+
+impl CloudFrontInvalidation {
+    pub fn is_completed(&self) -> bool {
+        self.completed
+    }
+}
+
+fn empty_cloudfront_invalidation_raw() -> LibawsCloudfrontInvalidation {
+    LibawsCloudfrontInvalidation {
+        id: [0; LIBAWS_CLOUDFRONT_INVALIDATION_ID_MAX],
+        status: [0; LIBAWS_CLOUDFRONT_STATUS_MAX],
+        create_time: [0; LIBAWS_CLOUDFRONT_CREATE_TIME_MAX],
+        caller_reference: [0; LIBAWS_CLOUDFRONT_CALLER_REFERENCE_MAX],
+        completed: 0,
+    }
+}
+
+fn cloudfront_invalidation_from_raw(
+    raw: &LibawsCloudfrontInvalidation,
+) -> CloudFrontInvalidation {
+    CloudFrontInvalidation {
+        id: fixed_c_to_string(&raw.id),
+        status: fixed_c_to_string(&raw.status),
+        create_time: fixed_c_to_string(&raw.create_time),
+        caller_reference: fixed_c_to_string(&raw.caller_reference),
+        completed: raw.completed != 0,
+    }
+}
+
+/// CloudFront invalidation client bound to a [`Context`].
+pub struct CloudFrontClient {
+    raw: *mut LibawsCloudfrontClient,
+}
+
+impl CloudFrontClient {
+    pub fn new(ctx: &Context) -> Result<Self, i32> {
+        let mut raw = ptr::null_mut();
+        let rc = unsafe { libaws_cloudfront_client_init(&mut raw, ctx.raw) };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn create_invalidation(
+        &self,
+        distribution_id: &str,
+        caller_reference: &str,
+        paths: &[&str],
+    ) -> Result<CloudFrontInvalidation, i32> {
+        if paths.is_empty() {
+            return Err(22);
+        }
+        let distribution_id = to_cstring(distribution_id)?;
+        let caller_reference = to_cstring(caller_reference)?;
+        let mut path_strings = Vec::with_capacity(paths.len());
+        for path in paths {
+            path_strings.push(to_cstring(path)?);
+        }
+        let path_ptrs: Vec<*const c_char> =
+            path_strings.iter().map(|path| path.as_ptr()).collect();
+        let mut raw = empty_cloudfront_invalidation_raw();
+        let rc = unsafe {
+            libaws_cloudfront_create_invalidation(
+                self.raw,
+                distribution_id.as_ptr(),
+                caller_reference.as_ptr(),
+                path_ptrs.as_ptr(),
+                path_ptrs.len(),
+                &mut raw,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok(cloudfront_invalidation_from_raw(&raw))
+    }
+
+    pub fn get_invalidation(
+        &self,
+        distribution_id: &str,
+        invalidation_id: &str,
+    ) -> Result<CloudFrontInvalidation, i32> {
+        let distribution_id = to_cstring(distribution_id)?;
+        let invalidation_id = to_cstring(invalidation_id)?;
+        let mut raw = empty_cloudfront_invalidation_raw();
+        let rc = unsafe {
+            libaws_cloudfront_get_invalidation(
+                self.raw,
+                distribution_id.as_ptr(),
+                invalidation_id.as_ptr(),
+                &mut raw,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok(cloudfront_invalidation_from_raw(&raw))
+    }
+
+    /// Poll until the invalidation is completed. Returns the last observed
+    /// invalidation and whether the wait timed out (`true` means attempts were
+    /// exhausted without reaching `Completed`).
+    pub fn wait_for_invalidation(
+        &self,
+        distribution_id: &str,
+        invalidation_id: &str,
+        attempts: i32,
+        interval_sec: i32,
+    ) -> Result<(CloudFrontInvalidation, bool), i32> {
+        let distribution_id = to_cstring(distribution_id)?;
+        let invalidation_id = to_cstring(invalidation_id)?;
+        let mut timed_out: c_int = 0;
+        let mut raw = empty_cloudfront_invalidation_raw();
+        let rc = unsafe {
+            libaws_cloudfront_wait_for_invalidation(
+                self.raw,
+                distribution_id.as_ptr(),
+                invalidation_id.as_ptr(),
+                attempts,
+                interval_sec,
+                &mut timed_out,
+                &mut raw,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok((cloudfront_invalidation_from_raw(&raw), timed_out != 0))
+    }
+}
+
+impl Drop for CloudFrontClient {
+    fn drop(&mut self) {
+        unsafe { libaws_cloudfront_client_free(self.raw) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,5 +1408,251 @@ mod tests {
         });
         let ctx = Context::new(ContextConfig::new().provider(provider));
         assert!(ctx.is_ok());
+    }
+
+    unsafe extern "C" {
+        fn libaws_ctx_set_request_transport(
+            ctx: *mut LibawsCtx,
+            transport: Option<
+                extern "C" fn(
+                    *mut LibawsCtx,
+                    *const LibawsReq,
+                    *mut LibawsResp,
+                    *mut c_void,
+                ) -> c_int,
+            >,
+            ud: *mut c_void,
+        );
+        fn strdup(s: *const c_char) -> *mut c_char;
+    }
+
+    const CF_CREATE_XML: &str = "<Invalidation xmlns=\"http://cloudfront.amazonaws.com/doc/2020-05-31/\"><Id>I2J0I21PCUYOIK</Id><Status>InProgress</Status><CreateTime>2026-12-18T00:00:00.000Z</CreateTime><InvalidationBatch><Paths><Quantity>2</Quantity><Items><Path>/index.html</Path><Path>/old/*</Path></Items></Paths><CallerReference>deploy-123</CallerReference></InvalidationBatch></Invalidation>";
+    const CF_COMPLETED_XML: &str = "<Invalidation xmlns=\"http://cloudfront.amazonaws.com/doc/2020-05-31/\"><Id>I2J0I21PCUYOIK</Id><Status>Completed</Status><CreateTime>2026-12-18T00:00:00.000Z</CreateTime><InvalidationBatch><Paths><Quantity>1</Quantity><Items><Path>/old/*</Path></Items></Paths><CallerReference>deploy-123</CallerReference></InvalidationBatch></Invalidation>";
+    const CF_NO_SUCH_INVALIDATION_XML: &str = "<ErrorResponse><Error><Type>Sender</Type><Code>NoSuchInvalidation</Code><Message>The specified invalidation does not exist.</Message></Error></ErrorResponse>";
+
+    struct FakeTransportState {
+        responses: Vec<(c_long, String)>,
+        step_index: usize,
+        call_count: usize,
+        fail_with: c_int,
+        service: String,
+        region: String,
+        host: String,
+        method: String,
+        path: String,
+        content_type: String,
+        body: String,
+    }
+
+    impl FakeTransportState {
+        fn new(responses: Vec<(c_long, &str)>) -> Self {
+            Self {
+                responses: responses
+                    .into_iter()
+                    .map(|(status, body)| (status, body.to_string()))
+                    .collect(),
+                step_index: 0,
+                call_count: 0,
+                fail_with: 0,
+                service: String::new(),
+                region: String::new(),
+                host: String::new(),
+                method: String::new(),
+                path: String::new(),
+                content_type: String::new(),
+                body: String::new(),
+            }
+        }
+    }
+
+    fn read_c_string(p: *const c_char) -> String {
+        if p.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    extern "C" fn fake_transport(
+        _ctx: *mut LibawsCtx,
+        req: *const LibawsReq,
+        resp: *mut LibawsResp,
+        ud: *mut c_void,
+    ) -> c_int {
+        let state = unsafe { &mut *(ud as *mut FakeTransportState) };
+        state.call_count += 1;
+        let req = unsafe { &*req };
+        state.service = read_c_string(req.service);
+        state.region = read_c_string(req.region);
+        state.host = read_c_string(req.host);
+        state.method = read_c_string(req.method);
+        state.path = read_c_string(req.path);
+        state.content_type = read_c_string(req.content_type);
+        state.body = if req.body.is_null() || req.body_len == 0 {
+            String::new()
+        } else {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(req.body as *const u8, req.body_len) };
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        if state.fail_with != 0 {
+            return state.fail_with;
+        }
+        if state.responses.is_empty() {
+            return 5;
+        }
+        let index = if state.step_index < state.responses.len() {
+            state.step_index
+        } else {
+            state.responses.len() - 1
+        };
+        state.step_index += 1;
+        let (status, body) = state.responses[index].clone();
+        unsafe {
+            (*resp).status = status;
+            if !body.is_empty() {
+                let c_body = CString::new(body.as_bytes()).unwrap();
+                let duplicated = strdup(c_body.as_ptr());
+                if duplicated.is_null() {
+                    return 12;
+                }
+                (*resp).body = duplicated;
+                (*resp).body_len = body.len();
+            }
+        }
+        0
+    }
+
+    fn cloudfront_client_with_fake(
+        ctx: &Context,
+        state: *mut FakeTransportState,
+    ) -> CloudFrontClient {
+        unsafe {
+            libaws_ctx_set_request_transport(ctx.raw, Some(fake_transport), state as *mut c_void);
+        }
+        CloudFrontClient::new(ctx).expect("cloudfront client")
+    }
+
+    #[test]
+    fn cloudfront_client_validates_arguments() {
+        let ctx = Context::new(ContextConfig::new()).expect("context");
+        let client = CloudFrontClient::new(&ctx).expect("client");
+
+        assert_eq!(client.create_invalidation("EDIST", "ref", &[]), Err(22));
+        assert_eq!(
+            client.create_invalidation("E/1", "ref", &["/index.html"]),
+            Err(22)
+        );
+        assert_eq!(
+            client.create_invalidation("EDIST", "ref", &["no-slash"]),
+            Err(22)
+        );
+        assert_eq!(
+            client.create_invalidation("EDIST", "", &["/index.html"]),
+            Err(22)
+        );
+        assert_eq!(client.get_invalidation("E/1", "IINV"), Err(22));
+        assert_eq!(client.get_invalidation("EDIST", ""), Err(22));
+        assert_eq!(
+            client.wait_for_invalidation("EDIST", "IINV", 0, 0),
+            Err(22)
+        );
+    }
+
+    #[test]
+    fn cloudfront_create_get_and_wait_with_fake_transport() {
+        let mut state = FakeTransportState::new(vec![
+            (201, CF_CREATE_XML),
+            (200, CF_COMPLETED_XML),
+            (200, CF_CREATE_XML),
+            (200, CF_COMPLETED_XML),
+        ]);
+        let ctx = Context::new(ContextConfig::new()).expect("context");
+        let client = cloudfront_client_with_fake(&ctx, &mut state);
+
+        let created = client
+            .create_invalidation("E2QWRUHAPOMQZL", "deploy-123", &["/index.html", "/old/*"])
+            .expect("create invalidation");
+        assert_eq!(created.id, "I2J0I21PCUYOIK");
+        assert_eq!(created.status, "InProgress");
+        assert_eq!(created.create_time, "2026-12-18T00:00:00.000Z");
+        assert_eq!(created.caller_reference, "deploy-123");
+        assert!(!created.completed);
+        assert!(!created.is_completed());
+        assert_eq!(state.service, "cloudfront");
+        assert_eq!(state.region, "us-east-1");
+        assert_eq!(state.host, "cloudfront.amazonaws.com");
+        assert_eq!(state.method, "POST");
+        assert_eq!(
+            state.path,
+            "/2020-05-31/distribution/E2QWRUHAPOMQZL/invalidation"
+        );
+        assert_eq!(state.content_type, "application/xml");
+        assert!(state.body.contains("<Quantity>2</Quantity>"));
+        assert!(state.body.contains("<Path>/index.html</Path>"));
+        assert!(state.body.contains("<Path>/old/*</Path>"));
+        assert!(state
+            .body
+            .contains("<CallerReference>deploy-123</CallerReference>"));
+
+        let fetched = client
+            .get_invalidation("E2QWRUHAPOMQZL", "I2J0I21PCUYOIK")
+            .expect("get invalidation");
+        assert_eq!(fetched.status, "Completed");
+        assert!(fetched.completed);
+        assert!(fetched.is_completed());
+        assert_eq!(state.method, "GET");
+        assert_eq!(
+            state.path,
+            "/2020-05-31/distribution/E2QWRUHAPOMQZL/invalidation/I2J0I21PCUYOIK"
+        );
+        assert_eq!(state.content_type, "");
+        assert_eq!(state.body, "");
+
+        let (waited, timed_out) = client
+            .wait_for_invalidation("E2QWRUHAPOMQZL", "I2J0I21PCUYOIK", 3, 0)
+            .expect("wait invalidation");
+        assert!(!timed_out);
+        assert_eq!(waited.status, "Completed");
+        assert!(waited.completed);
+        assert_eq!(state.method, "GET");
+        assert_eq!(
+            state.path,
+            "/2020-05-31/distribution/E2QWRUHAPOMQZL/invalidation/I2J0I21PCUYOIK"
+        );
+        assert_eq!(state.call_count, 4);
+    }
+
+    #[test]
+    fn cloudfront_wait_timeout_and_errors_with_fake_transport() {
+        let mut timeout_state = FakeTransportState::new(vec![(200, CF_CREATE_XML)]);
+        let ctx = Context::new(ContextConfig::new()).expect("context");
+        {
+            let client = cloudfront_client_with_fake(&ctx, &mut timeout_state);
+            let (last, timed_out) = client
+                .wait_for_invalidation("EDIST", "IINV", 2, 0)
+                .expect("wait timeout");
+            assert!(timed_out);
+            assert_eq!(last.status, "InProgress");
+            assert!(!last.completed);
+            assert_eq!(timeout_state.call_count, 2);
+        }
+
+        let mut error_state = FakeTransportState::new(vec![(404, CF_NO_SUCH_INVALIDATION_XML)]);
+        {
+            let client = cloudfront_client_with_fake(&ctx, &mut error_state);
+            assert_eq!(client.get_invalidation("EDIST", "IINV"), Err(2));
+            assert_eq!(error_state.call_count, 1);
+        }
+
+        let mut failure_state = FakeTransportState::new(vec![]);
+        failure_state.fail_with = 110;
+        {
+            let client = cloudfront_client_with_fake(&ctx, &mut failure_state);
+            assert_eq!(client.get_invalidation("EDIST", "IINV"), Err(110));
+            assert_eq!(failure_state.call_count, 1);
+        }
     }
 }

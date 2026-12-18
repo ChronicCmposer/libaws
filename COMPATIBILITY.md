@@ -28,8 +28,9 @@ http_archive, module-extension, or Rust rules dependency.
 
 ## Rust layer
 
-The Rust wrapper is a source-only wrapper over the C API. A consumer Rust rule
-compiles it directly:
+The Rust wrapper is a source-only wrapper over the C API covering the context,
+credential/signing/crypto helpers, and the EC2, SSM, and CloudFront invalidation
+clients. A consumer Rust rule compiles it directly:
 
 ```starlark
 rust_library(

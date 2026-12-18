@@ -3,7 +3,8 @@
 Small dependency-injected AWS client library used by `stackctl` and
 `strimserver`. It provides SigV4 signing, a libcurl HTTP transport with bounded
 retries, credential providers (static, profile, IMDSv2), and typed clients for
-EC2, S3, SSM, IAM, CloudFormation, and IMDSv2 identity lookup. The C layer is
+EC2, S3, SSM, IAM, CloudFormation, CloudFront invalidation, and IMDSv2
+identity lookup. The C layer is
 C23/gnu23; a thin `std`-only Rust wrapper lives under `core/rust/src/lib.rs`.
 
 ## No vendored C or Rust dependencies
@@ -63,10 +64,10 @@ Example pin using GitHub's auto-generated source archive for a pinned commit
 ```json
 {
   "name": "libaws",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "upstream": "https://github.com/ChronicCmposer/libaws/archive/<commit-sha>.tar.gz",
   "sha256": "<archive sha256>",
-  "asset": "libaws-0.1.1.tar.gz",
+  "asset": "libaws-0.1.4.tar.gz",
   "source_only": true,
   "strip_prefix": "libaws-<commit-sha>"
 }
@@ -97,6 +98,19 @@ both signed requests (`libaws_request`) and raw requests including IMDS
 directly. Tests can inject a fake HTTP transport with
 `libaws_ctx_set_http_transport` or `libaws_ctx_set_request_transport`.
 
+## CloudFront invalidations
+
+`libaws_cloudfront_client_init` creates a client bound to an `aws_ctx` for the
+global CloudFront control plane (`cloudfront.amazonaws.com`, SigV4 region
+`us-east-1`). It exposes `libaws_cloudfront_create_invalidation`,
+`libaws_cloudfront_get_invalidation`, and
+`libaws_cloudfront_wait_for_invalidation` (bounded polling until `Completed`,
+honoring the context abort hook). `CreateInvalidation` sends a signed
+`POST /2020-05-31/distribution/<id>/invalidation` with an `InvalidationBatch`
+XML body (`Paths` + `CallerReference`); `GetInvalidation` reads the current
+status. The Rust wrapper exposes the same API as `CloudFrontClient` and
+`CloudFrontInvalidation`.
+
 ## Error and return model
 
 Functions return `0` on success or an errno-style positive code (`EINVAL`,
@@ -125,6 +139,7 @@ and never issues a live `TerminateInstances` call. Real termination uses
 
 ## Release history
 
+- `v0.1.4` — patch release: adds the CloudFront invalidation C client (`libaws/cloudfront.h`) and `CloudFrontClient` Rust wrapper for `CreateInvalidation`, `GetInvalidation`, and bounded completion polling.
 - `v0.1.3` — patch release: diagnostic logging for libcurl transport/CA configuration, TLS errors, retry decisions, SigV4 stages, IMDS credentials, and EC2 DryRun failures; logs remain secret-redacted.
 - `v0.1.2` — patch release: dynamic SigV4 canonical/string-to-sign/scope buffers so long session tokens and headers are no longer capped at 1024 bytes; adds 1340-byte and 4096-byte synthetic-token and end-to-end request regression tests.
 - `v0.1.1` — patch release: documents source-archive pinning; refreshes linter pins and release metadata.
