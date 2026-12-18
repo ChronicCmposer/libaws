@@ -3,9 +3,6 @@ module(
     version = "0.1.4",
 )
 
-# The published libaws module intentionally has no third-party C/Rust
-# dependencies. Consumers supply libcurl, yyjson, and (separately) the Rust
-# build rules. See COMPATIBILITY.md for tested versions.
 bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "platforms", version = "1.1.0")
 

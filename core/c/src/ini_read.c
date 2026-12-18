@@ -1,20 +1,3 @@
-/*
- * ini_read.c — minimal reader for the subset of INI needed to load one AWS
- * credentials profile.
- *
- * `core/ini` freezes only `ini_upsert_section` (a writer); it exposes no read
- * symbol, and it is outside this lane's globs. Rather than duplicate an INI
- * parser ad hoc inside aws.c, this file is the single in-module adapter. It
- * follows core/ini's lexical rules (ASCII space/tab/CR/LF trim, `[section]`
- * headers, first `=`/`:` separator, no line continuation) and diverges only in
- * the ways AWS credential files require:
- *   - key names compare case-insensitively (AWS treats them that way);
- *   - `#`/`;` comment lines are ignored;
- *   - a missing access/secret key is ENOENT for the requested profile.
- * The divergence is cross-tested in aws_test.c against a file produced by
- * core/ini's writer, so the two modules cannot drift apart silently.
- */
-
 #include "libaws/internal/aws_internal.h"
 
 #include <ctype.h>
@@ -65,7 +48,6 @@ static int assign(char **slot, const char *value)
     return 0;
 }
 
-/* Split "key = value" / "key: value"; returns 0 when the line has no key. */
 static int split_key_value(char *line, char **key_out, char **value_out)
 {
     char *separator = strchr(line, '=');
@@ -174,7 +156,6 @@ int libaws_ini_read_profile(const char *path, const char *profile,
         return rc;
     }
     if (!feof(f)) {
-        /* Grew past the cap between fstat and fread: refuse to truncate. */
         fclose(f);
         free(data);
         return EFBIG;

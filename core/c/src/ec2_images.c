@@ -1,8 +1,3 @@
-/*
- * images.c — DescribeImages (spec §4 AMI-region preflight: the effective AMI
- * must resolve in the client region, under every AMI_POLICY).
- */
-
 #include "libaws/internal/ec2_internal.h"
 
 #include <errno.h>

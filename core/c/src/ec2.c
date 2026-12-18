@@ -1,8 +1,3 @@
-/*
- * ec2.c — client lifecycle, the libaws_request transport adapter, AWS error
- * reporting with spec §4 hints, and resource destructors.
- */
-
 #include "libaws/internal/ec2_internal.h"
 
 #include <errno.h>
@@ -10,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Production transport: every EC2 operation funnels into libaws_request(). */
 static int libaws_transport(libaws_ctx *aws, const libaws_req *req, libaws_resp *resp,
                          void *ud)
 {

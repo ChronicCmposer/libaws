@@ -1,14 +1,3 @@
-/*
- * cloudfront.c — AWS CloudFront invalidation client over libaws core.
- *
- * Implements CreateInvalidation and GetInvalidation against the global
- * CloudFront REST API (`cloudfront.amazonaws.com`, SigV4 region us-east-1)
- * plus a bounded waiter that polls until the invalidation is Completed. The
- * module owns request XML, response XML parsing and AWS error translation; it
- * never owns credentials, transport or retry policy. No sockets are opened
- * here: every call goes through the client's transport seam.
- */
-
 #include "libaws/internal/cloudfront_internal.h"
 
 #include <ctype.h>
@@ -17,10 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* --- client ------------------------------------------------------------- */
-
 struct libaws_cloudfront_client {
-    libaws_ctx *aws; /* not owned */
+    libaws_ctx *aws;
     libaws_cloudfront_transport_fn transport;
     void *transport_ud;
 };
@@ -69,8 +56,6 @@ void libaws_cloudfront_client_free(libaws_cloudfront_client *client)
     free(client);
 }
 
-/* --- error mapping ------------------------------------------------------ */
-
 int libaws_cloudfront_status_to_errno(long status, const char *code)
 {
     if (status >= 200 && status < 300) {
@@ -115,8 +100,6 @@ static int report_api_error(const char *action, libaws_resp *resp)
     return libaws_cloudfront_status_to_errno(resp != NULL ? resp->status : 0L,
                                              error.code);
 }
-
-/* --- XML helpers -------------------------------------------------------- */
 
 typedef struct xml_span {
     const char *begin;
@@ -338,8 +321,6 @@ static int xml_text(const xml_span *container, const char *tag, char *out,
     return 1;
 }
 
-/* --- request/response plumbing ----------------------------------------- */
-
 static int valid_id(const char *id, size_t capacity)
 {
     if (id == NULL || id[0] == '\0') {
@@ -420,7 +401,7 @@ static int build_create_body(const char *caller_reference,
     xml_builder builder = {0};
     int rc = builder_append_cstr(
         &builder,
-        "<InvalidationBatch xmlns=\"http://cloudfront.amazonaws.com/doc/" 
+        "<InvalidationBatch xmlns=\"http://cloudfront.amazonaws.com/doc/"
         LIBAWS_CLOUDFRONT_API_VERSION "/\"><Paths><Quantity>");
     if (rc != 0) {
         free(builder.data);

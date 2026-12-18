@@ -1,10 +1,3 @@
-/*
- * wait.c — generic bounded polling for AWS waiters (instance running, IP
- * assigned, stack CREATE_COMPLETE). Each callback performs one poll; an
- * optional abort hook, polled before every poll, lets a signal stop the wait
- * with EINTR so callers take their existing failure path.
- */
-
 #include "libaws/internal/aws_internal.h"
 
 #include <errno.h>

@@ -1,13 +1,3 @@
-/*
- * cfn.c — CloudFormation Query-protocol request builders, XML response
- * parsers, status mapping, error translation and bounded waiters.
- *
- * Requests are form-encoded (`Action=...&Version=2010-05-15&...`) POSTed to
- * `/` with `application/x-www-form-urlencoded; charset=utf-8` through the
- * injected aws transport seam. Responses are AWS Query XML, parsed by a small
- * internal DOM (elements, text, entities) instead of a general XML dependency.
- */
-
 #include "libaws/internal/cfn_internal.h"
 
 #include <ctype.h>
@@ -27,8 +17,6 @@ struct libaws_cfn_client {
     libaws_cfn_transport_fn send;
     void *ud;
 };
-
-/* ------------------------------------------------------------ string buffer */
 
 typedef struct sbuf {
     char *data;
@@ -81,8 +69,6 @@ static int sb_putc(sbuf *b, char c)
 {
     return sb_putn(b, &c, 1);
 }
-
-/* --------------------------------------------------------- XML DOM parser */
 
 typedef struct xnode {
     char *name;
@@ -190,7 +176,6 @@ static int append_entity(sbuf *out, const char *entity, size_t len)
         }
         return sb_putc(out, (char)value);
     }
-    /* Unknown entity: keep it verbatim so data is never silently lost. */
     if (sb_putc(out, '&') != 0 || sb_putn(out, entity, len) != 0) {
         return ENOMEM;
     }
@@ -257,8 +242,6 @@ static int xnode_add(xnode *parent, xnode *child)
     return 0;
 }
 
-/* Read an element name at *pp (just after '<'), stripping any namespace
- * prefix. Returns a heap string and advances *pp past the name. */
 static int read_name(const char **pp, char **out)
 {
     const char *p = *pp;
@@ -511,7 +494,6 @@ static const xnode *xchild(const xnode *node, const char *name)
     return NULL;
 }
 
-/* Copy trimmed element text into a fixed buffer; absent element -> "". */
 static int xcopy(const xnode *node, char *dst, size_t cap)
 {
     const char *s = node != NULL && node->text != NULL ? node->text : "";
@@ -561,8 +543,6 @@ static void free_string_list(libaws_cfn_string_list *list)
     list->items = NULL;
     list->count = 0;
 }
-
-/* ------------------------------------------------------- stack enum tables */
 
 static const char *const STACK_STATUS_NAMES[] = {
     [LIBAWS_CFN_STACK_STATUS_UNKNOWN] = "UNKNOWN",
@@ -732,8 +712,6 @@ int libaws_cfn_change_set_execution_status_parse(
     return 0;
 }
 
-/* --------------------------------------------------------- request helpers */
-
 static int hex_digit(unsigned char c)
 {
     return isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~';
@@ -834,8 +812,6 @@ void libaws_cfn_client_destroy(libaws_cfn_client *client)
     free(client);
 }
 
-/* ----------------------------------------------------------- error mapping */
-
 static int map_error_code(const char *code, const char *message)
 {
     if (ascii_icontains(message, "does not exist") ||
@@ -918,8 +894,6 @@ static int libaws_cfn_call(libaws_cfn_client *client, const char *region, const 
     libaws_resp_free(resp);
     return mapped;
 }
-
-/* -------------------------------------------------------- response parsing */
 
 static int grow_array(void **items, size_t count, size_t elem_size)
 {
@@ -1126,8 +1100,6 @@ const char *libaws_cfn_stack_tag(const libaws_cfn_stack *stack, const char *key)
     return NULL;
 }
 
-/* ------------------------------------------------------- describe stacks */
-
 static int parse_describe_stacks_page(libaws_cfn_client *client, const char *region,
                                       sbuf *form, libaws_cfn_stack_list *out,
                                       char *next_token, size_t next_cap)
@@ -1201,8 +1173,6 @@ int libaws_cfn_describe_stacks(libaws_cfn_client *client, const char *region,
     stack_list_release(out);
     return EOVERFLOW;
 }
-
-/* ----------------------------------------------------------- change sets */
 
 static const char *change_set_type_name(libaws_cfn_change_set_type type)
 {
@@ -1536,8 +1506,6 @@ int libaws_cfn_delete_change_set(libaws_cfn_client *client, const char *region,
                                   change_set_name, 1);
 }
 
-/* ------------------------------------------------------ template summary */
-
 void libaws_cfn_template_summary_free(libaws_cfn_template_summary *summary)
 {
     if (summary == NULL) {
@@ -1662,8 +1630,6 @@ int libaws_cfn_get_template_summary(libaws_cfn_client *client, const char *regio
     }
     return rc;
 }
-
-/* ------------------------------------------------------------- operations */
 
 int libaws_cfn_delete_stack(libaws_cfn_client *client, const char *region,
                      const char *stack_name)
@@ -1895,8 +1861,6 @@ int libaws_cfn_describe_stack_events(libaws_cfn_client *client, const char *regi
     return 0;
 }
 
-/* ---------------------------------------------------------------- waiters */
-
 static int stack_operation_verdict(libaws_cfn_wait_operation operation,
                                    libaws_cfn_stack_status status, int *success,
                                    int *failure)
@@ -2029,9 +1993,6 @@ typedef struct change_set_wait_ctx {
     int no_changes;
 } change_set_wait_ctx;
 
-/* AWS's fixed StatusReason when the submitted template and parameters make no
- * changes to the stack. Matched as a substring because the message carries an
- * appended instruction sentence. */
 static const char NO_CHANGES_REASON[] =
     "didn't contain changes";
 

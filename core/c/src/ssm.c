@@ -1,12 +1,3 @@
-/*
- * ssm.c — AWS Systems Manager Parameter Store over libaws core.
- *
- * The SSM API is JSON-1.1: `POST /` with `Content-Type:
- * application/x-amz-json-1.1` and `X-Amz-Target: AmazonSSM.<Operation>`.
- * Requests are built with yyjson and responses parsed with the same document
- * that libaws core caches on the response. No sockets are opened here.
- */
-
 #include "libaws/internal/ssm_internal.h"
 
 #include <errno.h>
@@ -17,8 +8,6 @@
 
 #include "yyjson.h"
 
-/* --- client ------------------------------------------------------------- */
-
 static int libaws_transport(libaws_ctx *aws, const libaws_ssm_call *call, libaws_resp *resp,
                          void *ud)
 {
@@ -26,8 +15,7 @@ static int libaws_transport(libaws_ctx *aws, const libaws_ssm_call *call, libaws
     if (aws == NULL || call == NULL || resp == NULL) {
         return EINVAL;
     }
-    /* `call->req` already carries X-Amz-Target and Content-Type as extra
-     * headers (CONTRACT Amendment 5); libaws core signs the x-amz-* extras. */
+
     return libaws_request(aws, &call->req, resp);
 }
 
@@ -63,8 +51,6 @@ void libaws_ssm_client_free(libaws_ssm_client *client)
 {
     free(client);
 }
-
-/* --- shared helpers ----------------------------------------------------- */
 
 int libaws_ssm_build_target(const char *operation, char *out, size_t out_size)
 {
@@ -131,7 +117,6 @@ int libaws_ssm_status_to_errno(long status, const char *code)
     return LIBAWS_SSM_ERR_AWS_API;
 }
 
-/* Build the request body and release `doc`; on success `*json` is heap-owned. */
 static int json_finish(yyjson_mut_doc *doc, char **json, size_t *json_len)
 {
     *json = yyjson_mut_write(doc, 0, json_len);
@@ -154,11 +139,6 @@ static void report_api_error(const char *operation, long status,
     }
 }
 
-/*
- * Issue one SSM JSON operation. On an HTTP error response this reports the AWS
- * error to stderr (except the benign InvocationDoesNotExist) and returns the
- * mapped errno-style code. On success `resp` is populated; the caller frees it.
- */
 static int libaws_ssm_call_api(libaws_ssm_client *client, const char *operation,
                         const char *body, size_t body_len, libaws_resp *resp)
 {
@@ -187,8 +167,7 @@ static int libaws_ssm_call_api(libaws_ssm_client *client, const char *operation,
     call.req.query = NULL;
     call.req.body = body;
     call.req.body_len = body_len;
-    /* Content-Type travels as a signed extra header (Amendment 5), so leave
-     * the unsigned `content_type` field unset to avoid a duplicate line. */
+
     call.req.content_type = NULL;
     call.req.unsigned_payload = 0;
     call.req.extra_headers = headers;
@@ -228,7 +207,6 @@ static int libaws_ssm_call_api(libaws_ssm_client *client, const char *operation,
     return mapped;
 }
 
-/* Copy an optional string field. Returns 0 with *out NULL when absent. */
 static int json_dup_string(yyjson_val *obj, const char *key, char **out)
 {
     *out = NULL;
@@ -247,7 +225,6 @@ static int json_dup_string(yyjson_val *obj, const char *key, char **out)
     return 0;
 }
 
-/* Copy a string field into a fixed buffer, leaving it empty when absent. */
 static void json_copy_string(yyjson_val *obj, const char *key, char *out,
                              size_t out_size)
 {
@@ -256,8 +233,6 @@ static void json_copy_string(yyjson_val *obj, const char *key, char *out,
         snprintf(out, out_size, "%s", yyjson_get_str(value));
     }
 }
-
-/* --- Parameter Store --------------------------------------------------- */
 
 int libaws_ssm_get_parameter(libaws_ssm_client *client, const char *name, int with_decryption,
                       libaws_ssm_parameter *out)

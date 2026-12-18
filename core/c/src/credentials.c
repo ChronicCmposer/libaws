@@ -1,8 +1,3 @@
-/*
- * credentials.c — credential values and built-in credential provider helpers.
- * No secrets are ever written to stderr or logs.
- */
-
 #include "libaws/internal/aws_internal.h"
 
 #include <errno.h>
@@ -87,8 +82,6 @@ void libaws_credential_set_error(char *err, size_t err_cap,
     snprintf(err, err_cap, "%s", message);
 }
 
-/* --- static provider ----------------------------------------------------- */
-
 typedef struct static_provider_state {
     char *access_key;
     char *secret_key;
@@ -152,8 +145,6 @@ int libaws_credential_provider_static(libaws_credential_provider *out,
     out->destroy = static_destroy;
     return 0;
 }
-
-/* --- profile provider ---------------------------------------------------- */
 
 typedef struct profile_provider_state {
     char *path;
@@ -231,8 +222,6 @@ int libaws_credential_provider_profile(libaws_credential_provider *out,
     out->destroy = profile_destroy;
     return 0;
 }
-
-/* --- IMDSv2 provider ----------------------------------------------------- */
 
 typedef struct imds_provider_state {
     char *endpoint;
@@ -319,7 +308,6 @@ static int imds_fetch_token(libaws_ctx *ctx, const char *base, char *token,
     return 0;
 }
 
-/* Fetch one metadata path using the token. Caller frees *body_out. */
 static int imds_get(libaws_ctx *ctx, const char *base, const char *token,
                     const char *path, char **body_out, size_t *len_out)
 {

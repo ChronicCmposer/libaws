@@ -1,12 +1,3 @@
-/*
- * iam.c — AWS IAM + STS Query-protocol client over libaws core.
- *
- * Every operation is a form-encoded `POST /` Query request and an XML
- * response. The module owns request shapes, escaping, XML parsing, pagination
- * and AWS error translation; it never owns credentials, transport or retry
- * policy. No socket symbols: all traffic goes through libaws_request().
- */
-
 #include "libaws/internal/iam_internal.h"
 
 #include <ctype.h>
@@ -15,14 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* --- transport seam ----------------------------------------------------- */
-
 static int libaws_iam_transport(libaws_ctx *ctx, const libaws_req *req, libaws_resp *resp)
 {
     return libaws_request(ctx, req, resp);
 }
-
-/* --- growable form body ------------------------------------------------- */
 
 typedef struct body_builder {
     char *data;
@@ -72,7 +59,6 @@ static int is_unreserved(unsigned char c)
            c == '~';
 }
 
-/* Append `&name=` plus the RFC 3986 percent-encoding of `value`. */
 static int builder_add(body_builder *builder, const char *name,
                        const char *value)
 {
@@ -144,18 +130,11 @@ int libaws_iam_build_body(const char *action, const char *version,
     return 0;
 }
 
-/* --- XML helper --------------------------------------------------------- */
-
 typedef struct xml_span {
     const char *begin;
     const char *end;
 } xml_span;
 
-/*
- * Classify the markup at `cursor` (which must point at '<'). On a match,
- * writes whether it was a closing tag, whether it was self-closing, and the
- * position just past its '>'. Returns 1 on match, 0 otherwise.
- */
 static int match_tag(const char *cursor, const char *doc_end, const char *tag,
                      int *is_close, int *is_self, const char **after_gt)
 {
@@ -196,11 +175,6 @@ static int match_tag(const char *cursor, const char *doc_end, const char *tag,
     return 1;
 }
 
-/*
- * Find the next `<tag>...</tag>` block at or after `cursor`, honouring nesting
- * of same-named tags. On success writes the inner content span and the position
- * just past the closing tag. Returns 1 when found, 0 when not.
- */
 static int xml_next(const char *cursor, const char *doc_end, const char *tag,
                     xml_span *inner, const char **after)
 {
@@ -263,7 +237,6 @@ static int xml_next(const char *cursor, const char *doc_end, const char *tag,
     return 0;
 }
 
-/* Entity-decode `length` bytes at `text` into `out` (NUL-terminated). */
 static void xml_decode(const char *text, size_t length, char *out,
                        size_t out_size)
 {
@@ -298,8 +271,6 @@ static void xml_decode(const char *text, size_t length, char *out,
     out[position] = '\0';
 }
 
-/* Copy the text of the first `<tag>` inside `container` into `out`. Returns 1
- * when found, 0 when absent. Truncates safely. */
 static int xml_text(const xml_span *container, const char *tag, char *out,
                     size_t out_size)
 {
@@ -313,7 +284,6 @@ static int xml_text(const xml_span *container, const char *tag, char *out,
     return 1;
 }
 
-/* Heap-allocate the decoded text of `tag`, or NULL when absent/OOM. */
 static char *xml_dup(const xml_span *container, const char *tag)
 {
     xml_span inner;
@@ -331,9 +301,6 @@ static char *xml_dup(const xml_span *container, const char *tag)
     return value;
 }
 
-/* --- request/error plumbing --------------------------------------------- */
-
-/* Copy the AWS error code/message from `resp` to stderr and translate it. */
 static int report_api_error(const char *action, libaws_resp *resp)
 {
     char code[LIBAWS_IAM_ERROR_CODE_MAX] = {0};
@@ -366,11 +333,6 @@ static int report_api_error(const char *action, libaws_resp *resp)
     return LIBAWS_IAM_ERR_AWS_API;
 }
 
-/*
- * Issue one Query operation. On an HTTP error response this reports the AWS
- * error and returns its translated code; on success `resp` is owned by the
- * caller (libaws_resp_free).
- */
 static int libaws_iam_call(libaws_ctx *ctx, const char *service, const char *action,
                     const char *version, const char *user_name,
                     const char *access_key_id, const char *marker,
@@ -398,7 +360,6 @@ static int libaws_iam_call(libaws_ctx *ctx, const char *service, const char *act
         .body = body,
         .body_len = body_length,
         .content_type = "application/x-www-form-urlencoded",
-        /* IAM's Query API is global; STS keeps its regional host. */
         .host = strcmp(service, "iam") == 0 ? LIBAWS_IAM_GLOBAL_ENDPOINT : NULL,
         .unsigned_payload = 0,
     };
@@ -414,8 +375,6 @@ static int libaws_iam_call(libaws_ctx *ctx, const char *service, const char *act
     }
     return rc;
 }
-
-/* --- key lifecycle ------------------------------------------------------ */
 
 static void key_free_fields(libaws_iam_key *key)
 {
@@ -446,7 +405,6 @@ void libaws_iam_keys_free(libaws_iam_key *keys, size_t count)
     free(keys);
 }
 
-/* Parse one `<member>` element of AccessKeyMetadata / one `<AccessKey>`. */
 static int parse_key(const xml_span *container, libaws_iam_key *key)
 {
     memset(key, 0, sizeof(*key));
@@ -476,7 +434,6 @@ static int list_append(libaws_iam_key **keys, size_t *count, libaws_iam_key *key
     return 0;
 }
 
-/* Parse all `<member>` keys inside `<AccessKeyMetadata>` in `document`. */
 static int parse_key_page(const xml_span *document, libaws_iam_key **keys,
                           size_t *count)
 {
@@ -623,7 +580,6 @@ int libaws_iam_list_access_keys(libaws_ctx *ctx, const char *user_name_or_null,
     }
 
     if (rc == 0) {
-        /* Ran past IAM_MAX_PAGES while AWS still reported truncation. */
         rc = EIO;
     }
     free(marker);

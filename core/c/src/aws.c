@@ -1,9 +1,3 @@
-/*
- * aws.c — client context lifecycle, credential caching, URL construction and
- * retry-policy helpers. No environment variables are read and no credentials
- * are logged.
- */
-
 #include "libaws/internal/aws_internal.h"
 
 #include <errno.h>
@@ -108,7 +102,6 @@ int libaws_ctx_create(libaws_ctx **out, const libaws_ctx_config *config)
         }
     }
     if (ctx->provider.get_credentials != NULL && ctx->provider.state == NULL) {
-        /* state is optional; a NULL state is valid for stateless providers. */
     }
 
     *out = ctx;
@@ -219,7 +212,6 @@ unsigned libaws_backoff_ms(unsigned base_ms, int attempt)
     return total > 0xffffffffUL ? 0xffffffffU : (unsigned)total;
 }
 
-/* Locate the authority/host in a URL ("scheme://host[:port][/path]"). */
 static const char *url_authority(const char *url, size_t *authority_len)
 {
     const char *scheme = strstr(url, "://");

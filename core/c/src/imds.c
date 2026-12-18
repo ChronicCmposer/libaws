@@ -1,7 +1,3 @@
-/*
- * imds.c — own-instance identity helpers over IMDSv2.
- */
-
 #include "libaws/imds.h"
 #include "libaws/internal/aws_internal.h"
 

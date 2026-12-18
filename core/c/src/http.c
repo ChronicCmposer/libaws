@@ -1,12 +1,3 @@
-/*
- * http.c — libcurl adapter for the AWS request seam.
- *
- * This unit owns every libcurl symbol: it initialises/reuses the handle,
- * converts the signed header lines into a curl_slist, buffers the response, and
- * maps transport failures to errno-style codes. All signing/retry policy lives
- * in request.c (aws_http_execute), which is transport-independent.
- */
-
 #include "libaws/internal/aws_internal.h"
 
 #include <curl/curl.h>
@@ -66,7 +57,7 @@ static size_t write_body(char *data, size_t size, size_t nmemb, void *ud)
     }
     char *grown = realloc(resp->body, resp->body_len + len + 1);
     if (grown == NULL) {
-        return 0; /* aborts the transfer with CURLE_WRITE_ERROR */
+        return 0;
     }
     resp->body = grown;
     memcpy(resp->body + resp->body_len, data, len);
@@ -80,7 +71,6 @@ static size_t write_header(char *data, size_t size, size_t nmemb, void *ud)
     libaws_resp *resp = ud;
     size_t len = size * nmemb;
     if (len >= 5 && strncmp(data, "HTTP/", 5) == 0) {
-        /* A new status line (redirect/100-continue) starts a fresh header set. */
         clear_headers(resp);
         return len;
     }
@@ -228,16 +218,13 @@ static void transport_teardown(libaws_ctx *ctx)
         curl_easy_cleanup(ctx->curl);
         ctx->curl = NULL;
     }
-    /* Pair with curl_global_init(). libcurl reference-counts global state, so
-     * one cleanup per context-init keeps other live contexts valid and is
-     * idempotent across repeated aws_free paths. */
+
     if (ctx->curl_ready) {
         curl_global_cleanup();
         ctx->curl_ready = 0;
     }
 }
 
-/* Lazily create the reusable handle; http.c owns all libcurl symbols. */
 int libaws_ensure_transport(libaws_ctx *ctx)
 {
     if (ctx->curl_ready && ctx->curl != NULL) {
@@ -273,13 +260,7 @@ int libaws_curl_transport(libaws_ctx *ctx, const libaws_http_attempt *attempt,
     curl_easy_reset(handle);
     curl_easy_setopt(handle, CURLOPT_URL, attempt->url);
     curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, attempt->method);
-    /*
-     * CUSTOMREQUEST only rewrites the request line; curl still expects a
-     * response body. S3 answers HEAD with "Transfer-Encoding: chunked" and
-     * no body, so without NOBODY curl blocks on the keep-alive connection
-     * until the total timeout. NOBODY makes curl stop after the headers,
-     * which is the correct HEAD semantics (same as curl -I).
-     */
+
     if (strcmp(attempt->method, "HEAD") == 0) {
         curl_easy_setopt(handle, CURLOPT_NOBODY, 1L);
     }

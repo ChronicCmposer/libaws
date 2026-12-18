@@ -1,13 +1,3 @@
-/*
- * util.c — EC2 Query encoding and XML/base64 response helpers.
- *
- * The EC2 Query protocol sends every request as a form-encoded POST body and
- * answers with XML. These helpers are deliberately small and allocation-light:
- * a growable body builder, RFC 3986 percent-encoding, a depth-aware element
- * scanner (EC2 responses repeat `<item>` at several nesting levels), entity
- * decoding and base64 decoding for GetConsoleOutput.
- */
-
 #include "libaws/internal/ec2_internal.h"
 
 #include <ctype.h>
@@ -16,10 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ------------------------------------------------------------------------- */
-/* Percent-encoding                                                          */
-/* ------------------------------------------------------------------------- */
 
 static int is_unreserved(unsigned char c)
 {
@@ -58,10 +44,6 @@ int libaws_ec2_percent_encode(const char *value, char **out)
     *out = encoded;
     return 0;
 }
-
-/* ------------------------------------------------------------------------- */
-/* Form body builder                                                         */
-/* ------------------------------------------------------------------------- */
 
 void libaws_ec2_params_init(libaws_ec2_params *params)
 {
@@ -177,15 +159,6 @@ int libaws_ec2_params_done(libaws_ec2_params *params, const char **body, size_t 
     return 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* XML scanning                                                              */
-/* ------------------------------------------------------------------------- */
-
-/*
- * Classify the markup at `cursor` (which must point at '<'). Returns 1 when it
- * is `tag` (opening or closing), writing the position just past '>' and whether
- * the element was self-closing.
- */
 static int tag_at(const char *cursor, const char *doc_end, const char *tag,
                   int *is_close, int *is_self_closing, const char **after)
 {
@@ -240,7 +213,6 @@ int libaws_ec2_xml_next(const char *cursor, const char *doc_end, const char *tag
         return 0;
     }
 
-    /* Find the opening element. */
     const char *open_after = NULL;
     int open_self_closing = 0;
     const char *p = cursor;
@@ -271,7 +243,6 @@ int libaws_ec2_xml_next(const char *cursor, const char *doc_end, const char *tag
         return 1;
     }
 
-    /* Walk to the matching close, counting same-named nesting. */
     int depth = 1;
     const char *scan = open_after;
     while (scan < doc_end) {
@@ -318,10 +289,6 @@ int libaws_ec2_xml_text(const libaws_ec2_xml_span *span, const char *tag, char *
                    out_size);
     return 1;
 }
-
-/* ------------------------------------------------------------------------- */
-/* Entity decoding                                                           */
-/* ------------------------------------------------------------------------- */
 
 static int hex_value(char c)
 {
@@ -427,10 +394,6 @@ void libaws_ec2_xml_decode(const char *text, size_t length, char *out,
     }
     out[target] = '\0';
 }
-
-/* ------------------------------------------------------------------------- */
-/* Base64                                                                    */
-/* ------------------------------------------------------------------------- */
 
 static int base64_value(unsigned char c)
 {

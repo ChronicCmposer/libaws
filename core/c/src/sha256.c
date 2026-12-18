@@ -1,9 +1,3 @@
-/*
- * sha256.c — SHA-256 (FIPS 180-4).
- *
- * Public-domain-style implementation. The algorithm and constants are the
- * standard NIST definitions; this file is intentionally dependency-free.
- */
 #include "libaws/crypto.h"
 
 #include <string.h>

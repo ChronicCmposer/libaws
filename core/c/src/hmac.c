@@ -1,8 +1,3 @@
-/*
- * hmac.c — HMAC-SHA256 (RFC 2104 / FIPS 198-1).
- *
- * Public-domain-style implementation built on the local SHA-256.
- */
 #include "libaws/crypto.h"
 
 #include <string.h>
@@ -21,7 +16,6 @@ void libaws_crypto_hmac_sha256(const uint8_t *key, size_t keylen,
     libaws_crypto_sha256_ctx ctx;
 
     if (keylen > LIBAWS_CRYPTO_SHA256_BLOCK_LEN) {
-        /* Oversized keys are hashed down to a 32-byte block prefix. */
         libaws_crypto_sha256(key, keylen, key_block);
     } else if (keylen > 0) {
         memcpy(key_block, key, keylen);

@@ -1,9 +1,3 @@
-//! Safe Rust wrapper over the libaws C API.
-//!
-//! The wrapper is `std`-only FFI: no external Rust crates are required. The C
-//! context is single-threaded and caller-synchronized; the Rust wrappers keep
-//! that contract by avoiding shared references across threads.
-
 #![allow(non_camel_case_types)]
 
 use std::ffi::{CStr, CString};
@@ -352,7 +346,6 @@ fn c_ptr_to_string(ptr: *const c_char) -> Option<String> {
     Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
 }
 
-/// Owned credential value used by Rust credential providers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Credential {
     pub access_key: String,
@@ -438,8 +431,6 @@ extern "C" fn custom_destroy(opaque: *mut c_void) {
     }
 }
 
-/// Owned provider factory. Passing it to a context transfers ownership of its
-/// C state to that context (released by `libaws_ctx_destroy`).
 pub struct Provider {
     raw: LibawsCredentialProvider,
     transferred: bool,
@@ -559,7 +550,6 @@ impl Drop for Provider {
     }
 }
 
-/// Context configuration; chains builder-style.
 pub struct ContextConfig {
     provider: Option<Provider>,
     endpoint_override: Option<CString>,
@@ -627,7 +617,6 @@ impl ContextConfig {
     }
 }
 
-/// Opaque C context wrapper. Dropping it releases the C context.
 pub struct Context {
     raw: *mut LibawsCtx,
 }
@@ -727,7 +716,6 @@ fn c_string_buffer(buffer: &[u8]) -> String {
     String::from_utf8_lossy(&buffer[..end]).into_owned()
 }
 
-/// Owned request specification with C-string storage kept alive per call.
 pub struct Request {
     service: CString,
     region: CString,
@@ -824,7 +812,6 @@ impl Request {
     }
 }
 
-/// Owned response wrapper; freed on drop.
 pub struct Response {
     raw: LibawsResp,
 }
@@ -869,14 +856,12 @@ impl Drop for Response {
     }
 }
 
-/// SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     unsafe { libaws_crypto_sha256(data.as_ptr() as *const c_void, data.len(), out.as_mut_ptr()) };
     out
 }
 
-/// HMAC-SHA256 of `data` under `key`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     unsafe {
@@ -900,7 +885,6 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Inputs for SigV4 signing.
 pub struct SigV4Request<'a> {
     pub service: &'a str,
     pub region: &'a str,
@@ -996,7 +980,6 @@ pub fn sigv4_sign_with_extra_headers(
     }))
 }
 
-/// TerminateInstances result entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminateEntry {
     pub instance_id: String,
@@ -1112,7 +1095,6 @@ impl Drop for Ec2Client {
     }
 }
 
-/// SSM parameter value returned by GetParameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SsmParameter {
     pub name: Option<String>,
@@ -1185,7 +1167,6 @@ impl Drop for SsmClient {
     }
 }
 
-/// CloudFront invalidation as returned by CreateInvalidation/GetInvalidation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloudFrontInvalidation {
     pub id: String,
@@ -1223,7 +1204,6 @@ fn cloudfront_invalidation_from_raw(
     }
 }
 
-/// CloudFront invalidation client bound to a [`Context`].
 pub struct CloudFrontClient {
     raw: *mut LibawsCloudfrontClient,
 }
@@ -1294,9 +1274,6 @@ impl CloudFrontClient {
         Ok(cloudfront_invalidation_from_raw(&raw))
     }
 
-    /// Poll until the invalidation is completed. Returns the last observed
-    /// invalidation and whether the wait timed out (`true` means attempts were
-    /// exhausted without reaching `Completed`).
     pub fn wait_for_invalidation(
         &self,
         distribution_id: &str,
@@ -1390,8 +1367,6 @@ mod tests {
             .unsigned_payload(true)
             .extra_header("X-Amz-Test: yes")
             .expect("extra header");
-        // A one-attempt request to a closed port fails with a transport error,
-        // exercising the safe FFI path without requiring network access.
         let result = ctx.request(&req);
         assert!(result.is_err());
     }

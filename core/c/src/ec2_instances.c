@@ -1,12 +1,3 @@
-/*
- * instances.c — RunInstances, DescribeInstances, TerminateInstances and the
- * aws_wait-based waiters (spec §4 launch/terminate).
- *
- * RunInstances always enforces IMDSv2 (spec §9): HttpTokens=required,
- * HttpEndpoint=enabled and HttpPutResponseHopLimit=2 so a dependent service
- * running in a bridged container can read the instance tags via IMDS.
- */
-
 #include "libaws/internal/ec2_internal.h"
 #include "libaws/internal/aws_internal.h"
 
@@ -14,10 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ------------------------------------------------------------------------- */
-/* Shared response parsing                                                   */
-/* ------------------------------------------------------------------------- */
 
 static int parse_instance(const libaws_ec2_xml_span *item, libaws_ec2_instance *out)
 {
@@ -76,10 +63,6 @@ static int instance_list_append(libaws_ec2_instance_list *list,
     return 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* RunInstances                                                              */
-/* ------------------------------------------------------------------------- */
-
 static int nonempty(const char *value)
 {
     return value != NULL && value[0] != '\0';
@@ -129,8 +112,6 @@ static int build_run_request(const libaws_ec2_run_spec *spec, libaws_ec2_params 
     rc |= libaws_ec2_params_add(params, "IamInstanceProfile.Name",
                          spec->instance_profile_name);
 
-    /* IMDSv2 launch invariant (spec §9): required tokens, endpoint enabled,
-     * and hop limit 2 so bridged containers can reach IMDS. */
     rc |= libaws_ec2_params_add(params, "MetadataOptions.HttpEndpoint", "enabled");
     rc |= libaws_ec2_params_add(params, "MetadataOptions.HttpTokens", "required");
     rc |= libaws_ec2_params_add_int(params, "MetadataOptions.HttpPutResponseHopLimit", 2);
@@ -153,7 +134,6 @@ static int build_run_request(const libaws_ec2_run_spec *spec, libaws_ec2_params 
         rc |= libaws_ec2_params_add(
             params, "InstanceMarketOptions.SpotOptions.SpotInstanceType",
             "one-time");
-        /* MaxPrice is deliberately omitted: AWS defaults to the on-demand cap. */
     }
 
     rc |= libaws_ec2_params_add(params, "TagSpecification.1.ResourceType", "instance");
@@ -213,10 +193,6 @@ int libaws_ec2_run_instances(libaws_ec2_client *client, const libaws_ec2_run_spe
     libaws_ec2_params_free(&params);
     return rc;
 }
-
-/* ------------------------------------------------------------------------- */
-/* DescribeInstances                                                         */
-/* ------------------------------------------------------------------------- */
 
 static int validate_filters(const libaws_ec2_filter *filters, size_t filter_count)
 {
@@ -349,10 +325,6 @@ int libaws_ec2_describe_instances(libaws_ec2_client *client, const libaws_ec2_fi
     libaws_ec2_params_free(&params);
     return rc;
 }
-
-/* ------------------------------------------------------------------------- */
-/* TerminateInstances                                                        */
-/* ------------------------------------------------------------------------- */
 
 static int build_terminate_request(const char *const *instance_ids,
                                    size_t instance_id_count, int dry_run,
@@ -488,8 +460,7 @@ int libaws_ec2_terminate_instances_dry_run(libaws_ec2_client *client,
         rc = libaws_ec2_call_raw(client, &params, &response);
         if (rc == 0) {
             if (response.status >= 200 && response.status < 300) {
-                /* DryRun=true should never succeed with 2xx; treat as an
-                 * unexpected response and never as authorization. */
+
                 char prefix[129];
                 bounded_body_prefix(response.body, response.body_len, prefix,
                                     sizeof(prefix));
@@ -623,10 +594,6 @@ int libaws_ec2_terminate_instances(libaws_ec2_client *client,
     libaws_ec2_params_free(&params);
     return rc;
 }
-
-/* ------------------------------------------------------------------------- */
-/* Waiters                                                                   */
-/* ------------------------------------------------------------------------- */
 
 typedef struct running_wait {
     libaws_ec2_client *client;

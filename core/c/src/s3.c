@@ -1,11 +1,3 @@
-/*
- * s3.c — S3 request builders and response parsers over libaws core (spec §5.5).
- *
- * Path-style addressing only. PUT/GET/HEAD are signed with `UNSIGNED-PAYLOAD`
- * (spec §5.5); object integrity is provided by the caller's own sha256
- * read-back helpers below. No multipart uploads: one PUT per object.
- */
-
 #include "libaws/internal/s3_internal.h"
 
 #include "libaws/crypto.h"
@@ -22,7 +14,7 @@
 #define LIBAWS_S3_PARAM_MAX 512
 
 struct libaws_s3_client {
-    libaws_ctx *aws; /* not owned */
+    libaws_ctx *aws;
     char *region;
     libaws_s3_transport_fn transport;
     void *transport_ud;
@@ -32,8 +24,6 @@ static int libaws_request_transport(void *ud, const libaws_req *req, libaws_resp
 {
     return libaws_request((libaws_ctx *)ud, req, resp);
 }
-
-/* --- small helpers ------------------------------------------------------ */
 
 static int valid_bucket(const char *bucket)
 {
@@ -46,11 +36,6 @@ static int valid_key(const char *key)
     return key != NULL && key[0] != '\0';
 }
 
-/*
- * Percent-encode `in` for a canonical S3 URI/query value. Unreserved bytes
- * (ALPHA / DIGIT / '-' '.' '_' '~') pass through; '/' passes through only when
- * `keep_slash` is set (object keys keep their separators in the path).
- */
 static int percent_encode(const char *in, int keep_slash, char **out)
 {
     static const char hex[] = "0123456789ABCDEF";
@@ -119,7 +104,6 @@ static int build_path(const char *bucket, const char *key, char **out)
     return 0;
 }
 
-/* Decode the five XML predefined entities and numeric character references. */
 static char *xml_decode(const char *text, size_t len)
 {
     char *out = malloc(len + 1);
@@ -178,11 +162,6 @@ static char *xml_decode(const char *text, size_t len)
     return out;
 }
 
-/*
- * Extract and decode the text of the first <tag>...</tag> inside
- * [begin, end). Returns NULL when the tag is absent or unterminated; an empty
- * or self-closing element yields an empty heap string.
- */
 static char *xml_text_range(const char *begin, const char *end, const char *tag)
 {
     if (begin == NULL || end == NULL || tag == NULL) {
@@ -248,7 +227,6 @@ static int xml_bool(const char *xml, const char *tag, int *out)
     return 0;
 }
 
-/* Append an XML-escaped `value` to `cursor` within `cap`. Returns 0/-1. */
 static int append_escaped(char *buffer, size_t cap, size_t *used,
                           const char *value)
 {
@@ -374,8 +352,6 @@ int libaws_s3_status_to_errno(long status, const char *code)
     }
 }
 
-/* --- client ------------------------------------------------------------- */
-
 int libaws_s3_client_init_with_transport(libaws_s3_client **out, const char *region,
                                   libaws_s3_transport_fn transport, void *ud)
 {
@@ -421,13 +397,6 @@ void libaws_s3_client_free(libaws_s3_client *client)
     free(client);
 }
 
-/* --- request core ------------------------------------------------------- */
-
-/*
- * Build and send one request. On a non-2xx response the AWS error code (XML or
- * JSON) is mapped to an errno-style code and the response is released. On
- * success the caller owns `resp` and must libaws_resp_free() it.
- */
 static int libaws_s3_call(libaws_s3_client *client, const char *method, const char *bucket,
                    const char *key, const char *query, const void *body,
                    size_t body_len, const char *content_type, libaws_resp *resp)
@@ -471,8 +440,6 @@ static int libaws_s3_call(libaws_s3_client *client, const char *method, const ch
     libaws_resp_free(resp);
     return rc;
 }
-
-/* --- objects ------------------------------------------------------------ */
 
 int libaws_s3_put_object(libaws_s3_client *client, const char *bucket, const char *key,
                   const void *data, size_t len, const char *content_type,
@@ -698,8 +665,6 @@ void libaws_s3_object_list_free(libaws_s3_object_list *list)
     memset(list, 0, sizeof(*list));
 }
 
-/* --- sha256 read-back helpers ------------------------------------------ */
-
 int libaws_s3_sha256_hex(const void *data, size_t len, char out[LIBAWS_S3_SHA256_HEX_LEN])
 {
     if (out == NULL || (data == NULL && len != 0)) {
@@ -760,8 +725,6 @@ int libaws_s3_get_object_sha256(libaws_s3_client *client, const char *bucket, co
     *len_out = len;
     return 0;
 }
-
-/* --- buckets ------------------------------------------------------------ */
 
 int libaws_s3_create_bucket(libaws_s3_client *client, const char *bucket)
 {
@@ -860,8 +823,6 @@ int libaws_s3_get_bucket_location(libaws_s3_client *client, const char *bucket,
     libaws_resp_free(&resp);
     return 0;
 }
-
-/* --- bucket configuration subresources --------------------------------- */
 
 int libaws_s3_set_versioning(libaws_s3_client *client, const char *bucket, int enabled)
 {

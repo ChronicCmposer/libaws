@@ -1,15 +1,3 @@
-/*
- * sigv4.c — AWS Signature Version 4 request signing.
- *
- * Builds the canonical request, the string-to-sign, derives the signing key
- * (kDate -> kRegion -> kService -> kSigning) and emits the Authorization header
- * value. Hand-rolled and SigV4a-ready in structure, but v1 scope only.
- *
- * sigv4_sign() keeps the historical fixed signed-header set. The additive
- * sigv4_sign_with_headers() (CONTRACT Amendment 5) signs caller-supplied extra
- * `"Name: value"` header lines as well; both share one canonical-request
- * builder so the two paths can never drift.
- */
 #include "libaws/crypto.h"
 
 #include <errno.h>
@@ -22,7 +10,6 @@
 #define LIBAWS_SIGV4_TERMINATOR "aws4_request"
 #define LIBAWS_SIGV4_UNSIGNED_PAYLOAD "UNSIGNED-PAYLOAD"
 
-/* One parsed/normalised header for the extra-header signer. */
 #define LIBAWS_SIGV4_MAX_HEADERS 64
 #define LIBAWS_SIGV4_LARGE_TOKEN_BYTES 1024
 #define LIBAWS_SIGV4_LARGE_HEADER_BYTES 4096
@@ -33,7 +20,6 @@ typedef struct libaws_sigv4_header {
     char *value;
 } libaws_sigv4_header;
 
-/* Private growable string buffer used for header assembly. */
 typedef struct sigv4_buf {
     char *data;
     size_t len;
@@ -152,11 +138,6 @@ static int is_http_space(char c)
     return c == ' ' || c == '\t';
 }
 
-/*
- * Parse one `"Name: value"` line into `out`: lowercase/trim the name, trim the
- * value and collapse internal runs of spaces to one. Rejects a missing ':' and
- * any CR/LF. Returns 0, -EINVAL or -ENOMEM.
- */
 static int parse_header_line(const char *line, libaws_sigv4_header *out)
 {
     out->name = NULL;
@@ -222,7 +203,6 @@ static int parse_header_line(const char *line, libaws_sigv4_header *out)
     return 0;
 }
 
-/* Copy a trusted fixed header (already lowercase name) without collapsing. */
 static int set_raw_header(libaws_sigv4_header *out, const char *name, const char *value)
 {
     out->name = NULL;
@@ -262,10 +242,6 @@ static int compare_headers(const void *lhs, const void *rhs)
     return strcmp(a->name, b->name);
 }
 
-/*
- * Compute the Authorization header from already-built canonical headers and
- * SignedHeaders strings. Shared by sigv4_sign() and sigv4_sign_with_headers().
- */
 static int libaws_sigv4_finish(const char *service, const char *region,
                         const char *method, const char *canonical_uri,
                         const char *canonical_query,
@@ -367,7 +343,6 @@ cleanup:
     return rc;
 }
 
-/* Shared boundary guard for both public signing entry points. */
 static int validate_sign_args(const char *service, const char *region,
                               const char *host, const char *method,
                               const char *canonical_uri, const char *canonical_query,
@@ -500,7 +475,6 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
         return -ENOMEM;
     }
 
-    /* Fixed signed headers. */
     sigv4_set_stage(&stage, "fixed_headers");
     rc = set_raw_header(&headers[count++], "host", host);
     if (rc == 0) {
@@ -513,7 +487,6 @@ int libaws_sigv4_sign_with_headers(const char *service, const char *region,
         goto cleanup;
     }
 
-    /* Caller-supplied extra headers. */
     sigv4_set_stage(&stage, "extra_headers");
     for (size_t i = 0; i < extra_header_count; i++) {
         if (count >= LIBAWS_SIGV4_MAX_HEADERS) {

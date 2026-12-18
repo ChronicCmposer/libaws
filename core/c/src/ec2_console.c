@@ -1,8 +1,3 @@
-/*
- * console.c — GetConsoleOutput for host-key fingerprint verification
- * (spec §4 launch: the cloud-init "BEGIN SSH HOST KEY FINGERPRINTS" block).
- */
-
 #include "libaws/internal/ec2_internal.h"
 
 #include <errno.h>

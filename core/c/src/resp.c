@@ -1,8 +1,4 @@
 #define _GNU_SOURCE
-/*
- * resp.c — response ownership, header lookup, lazy JSON parsing, AWS error-code
- * extraction and clock-skew diagnosis.
- */
 
 #include "libaws/internal/aws_internal.h"
 #include "yyjson.h"
@@ -64,7 +60,6 @@ struct yyjson_doc *libaws_resp_json(libaws_resp *resp)
     return resp->json;
 }
 
-/* Copy `text` to `out`, reducing a namespace prefix (`ns#Name`) to `Name`. */
 static void copy_code(const char *text, char out[LIBAWS_ERROR_CODE_LEN])
 {
     const char *name = strrchr(text, '#');
@@ -130,8 +125,7 @@ int libaws_error_code(const libaws_resp *resp, char out[LIBAWS_ERROR_CODE_LEN])
     if (resp->body == NULL || resp->body_len == 0) {
         return 0;
     }
-    /* aws_resp_json caches; cast away const because caching mutates the
-     * response object by design. */
+
     if (code_from_json((libaws_resp *)resp, out)) {
         return 1;
     }
@@ -143,8 +137,7 @@ int libaws_error_code(const libaws_resp *resp, char out[LIBAWS_ERROR_CODE_LEN])
 
 static int clock_skew_code(const char *code)
 {
-    /* InvalidSignatureException/signature mismatch means a wrong secret or bad
-     * signing, not a skewed clock; only genuine skew codes qualify. */
+
     return strcmp(code, "RequestTimeTooSkewed") == 0 ||
            strcmp(code, "RequestExpired") == 0;
 }

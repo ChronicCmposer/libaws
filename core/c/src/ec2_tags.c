@@ -1,9 +1,3 @@
-/*
- * tags.c — CreateTags/DeleteTags. RunInstances carries its own
- * TagSpecifications; these operations support reconciliation and cleanup
- * (e.g. removing a launch-nonce tag).
- */
-
 #include "libaws/internal/ec2_internal.h"
 
 #include <errno.h>

@@ -1,12 +1,3 @@
-/*
- * request.c — transport-independent request policy: canonical URL, SigV4
- * signing, retry/backoff, and clock-skew diagnosis.
- *
- * The actual HTTP send is injected as an `aws_http_transport_fn`, so this unit
- * links without libcurl and the retry/signing rules are unit-testable with a
- * fake adapter. http.c provides the libcurl adapter and public libaws_request().
- */
-
 #include "libaws/internal/aws_internal.h"
 #include "libaws/crypto.h"
 
@@ -147,11 +138,6 @@ static const char *status_retry_reason(long status, int retryable,
     return status == 429 ? "status_429" : "status_5xx";
 }
 
-/*
- * Only genuinely transient transport failures may consume another attempt.
- * Permanent errors (bad arguments, permission, protocol) would fail the same
- * way every time, so retrying them only delays the diagnostic.
- */
 static int transport_error_retryable(int err)
 {
     switch (err) {
@@ -182,7 +168,6 @@ static void sleep_ms(unsigned ms)
     }
 }
 
-/* Canonical URI (path only, no query) of an absolute URL. */
 static char *canonical_uri_of(const char *url)
 {
     const char *scheme = strstr(url, "://");
@@ -223,7 +208,6 @@ static void free_lines(char **lines)
     free(lines);
 }
 
-/* Append one heap-owned header line to a NULL-terminated string array. */
 static int append_line(char ***lines, size_t *count, const char *line)
 {
     char **grown = realloc(*lines, (*count + 2) * sizeof(*grown));
@@ -265,11 +249,6 @@ static int append_format(char ***lines, size_t *count, const char *fmt, ...)
     return rc;
 }
 
-/*
- * Validate one caller-supplied `"Name: value"` extra header line. A missing
- * ':', an empty name or any CR/LF makes the request unbuildable; reject it
- * loudly rather than emit a malformed or unsafely framed header.
- */
 static int validate_extra_header(const char *line)
 {
     if (line == NULL) {
@@ -310,10 +289,6 @@ static int ascii_name_equal(const char *name, size_t len, const char *want)
     return 1;
 }
 
-/*
- * Headers the signer must cover: every `x-amz-*` header (AWS rejects an
- * unsigned x-amz-* header) plus `content-type` when it is supplied as an extra.
- */
 static int extra_header_is_signed(const char *line)
 {
     const char *colon = strchr(line, ':');
@@ -332,10 +307,6 @@ static int extra_header_is_signed(const char *line)
     return ascii_name_equal(name, len, "content-type");
 }
 
-/*
- * Sign `req` for `url`/`host`, producing the outgoing header line array.
- * Returns 0 or an errno-style code.
- */
 static int build_signed_headers(const libaws_ctx *ctx, const libaws_req *req,
                                 const char *url, const char *host,
                                 char ***out, size_t *out_count)
@@ -369,10 +340,6 @@ static int build_signed_headers(const libaws_ctx *ctx, const libaws_req *req,
         return EINVAL;
     }
 
-    /*
-     * Validate every extra line up front and collect the ones the signer must
-     * cover. All extras are still emitted on the wire below.
-     */
     const char **signed_extras = NULL;
     size_t signed_count = 0;
     if (req->extra_header_count > 0) {
