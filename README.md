@@ -98,6 +98,14 @@ both signed requests (`libaws_request`) and raw requests including IMDS
 directly. Tests can inject a fake HTTP transport with
 `libaws_ctx_set_http_transport` or `libaws_ctx_set_request_transport`.
 
+## SSM Parameter Store
+
+`libaws_ssm_client_init` binds a client to a region. `libaws_ssm_get_parameter`
+reads a parameter with optional decryption; `libaws_ssm_put_parameter` writes a
+`String`, `StringList`, or `SecureString` value with explicit overwrite control
+and returns the new version and tier. The Rust wrapper exposes
+`SsmClient::get_parameter` and `SsmClient::put_parameter`.
+
 ## CloudFront invalidations
 
 `libaws_cloudfront_client_init` creates a client bound to an `aws_ctx` for the
@@ -139,6 +147,7 @@ and never issues a live `TerminateInstances` call. Real termination uses
 
 ## Release history
 
+- `v0.1.5` — patch release: adds the SSM `PutParameter` C API (`libaws_ssm_put_parameter`) and `SsmClient::put_parameter` Rust wrapper with SecureString, overwrite, result, and error decoding.
 - `v0.1.4` — patch release: adds the CloudFront invalidation C client (`libaws/cloudfront.h`) and `CloudFrontClient` Rust wrapper for `CreateInvalidation`, `GetInvalidation`, and bounded completion polling.
 - `v0.1.3` — patch release: diagnostic logging for libcurl transport/CA configuration, TLS errors, retry decisions, SigV4 stages, IMDS credentials, and EC2 DryRun failures; logs remain secret-redacted.
 - `v0.1.2` — patch release: dynamic SigV4 canonical/string-to-sign/scope buffers so long session tokens and headers are no longer capped at 1024 bytes; adds 1340-byte and 4096-byte synthetic-token and end-to-end request regression tests.

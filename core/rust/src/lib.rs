@@ -11,6 +11,7 @@ pub const LIBAWS_ERROR_MESSAGE_MAX: usize = 512;
 pub const LIBAWS_REQUEST_ID_MAX: usize = 128;
 pub const LIBAWS_EC2_ERR_AWS_API: i32 = 121;
 pub const LIBAWS_SSM_ERR_AWS_API: i32 = 121;
+pub const LIBAWS_SSM_PARAM_TIER_MAX: usize = 32;
 pub const LIBAWS_CLOUDFRONT_ERR_AWS_API: i32 = 121;
 pub const LIBAWS_CLOUDFRONT_INVALIDATION_ID_MAX: usize = 129;
 pub const LIBAWS_CLOUDFRONT_STATUS_MAX: usize = 32;
@@ -186,6 +187,12 @@ struct LibawsSsmParameter {
     last_modified: [c_char; 64],
 }
 
+#[repr(C)]
+struct LibawsSsmPutParameterResult {
+    version: c_long,
+    tier: [c_char; LIBAWS_SSM_PARAM_TIER_MAX],
+}
+
 unsafe extern "C" {
     fn libaws_ctx_create(out: *mut *mut LibawsCtx, config: *const LibawsCtxConfig) -> c_int;
     fn libaws_ctx_destroy(ctx: *mut LibawsCtx);
@@ -303,6 +310,14 @@ unsafe extern "C" {
         out: *mut LibawsSsmParameter,
     ) -> c_int;
     fn libaws_ssm_parameter_free(parameter: *mut LibawsSsmParameter);
+    fn libaws_ssm_put_parameter(
+        client: *mut LibawsSsmClient,
+        name: *const c_char,
+        value: *const c_char,
+        parameter_type: *const c_char,
+        overwrite: c_int,
+        out: *mut LibawsSsmPutParameterResult,
+    ) -> c_int;
 
     fn libaws_cloudfront_client_init(
         out: *mut *mut LibawsCloudfrontClient,
@@ -1106,6 +1121,12 @@ pub struct SsmParameter {
     pub last_modified: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SsmPutParameterResult {
+    pub version: i64,
+    pub tier: String,
+}
+
 pub struct SsmClient {
     raw: *mut LibawsSsmClient,
 }
@@ -1158,6 +1179,39 @@ impl SsmClient {
         };
         unsafe { libaws_ssm_parameter_free(&mut raw) };
         Ok(param)
+    }
+
+    pub fn put_parameter(
+        &self,
+        name: &str,
+        value: &str,
+        parameter_type: &str,
+        overwrite: bool,
+    ) -> Result<SsmPutParameterResult, i32> {
+        let name = to_cstring(name)?;
+        let value = to_cstring(value)?;
+        let parameter_type = to_cstring(parameter_type)?;
+        let mut raw = LibawsSsmPutParameterResult {
+            version: 0,
+            tier: [0; LIBAWS_SSM_PARAM_TIER_MAX],
+        };
+        let rc = unsafe {
+            libaws_ssm_put_parameter(
+                self.raw,
+                name.as_ptr(),
+                value.as_ptr(),
+                parameter_type.as_ptr(),
+                if overwrite { 1 } else { 0 },
+                &mut raw,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok(SsmPutParameterResult {
+            version: raw.version as i64,
+            tier: fixed_c_to_string(&raw.tier),
+        })
     }
 }
 
@@ -1508,6 +1562,85 @@ mod tests {
             libaws_ctx_set_request_transport(ctx.raw, Some(fake_transport), state as *mut c_void);
         }
         CloudFrontClient::new(ctx).expect("cloudfront client")
+    }
+
+    fn ssm_client_with_fake(ctx: &Context, state: *mut FakeTransportState) -> SsmClient {
+        unsafe {
+            libaws_ctx_set_request_transport(ctx.raw, Some(fake_transport), state as *mut c_void);
+        }
+        SsmClient::new(ctx, "us-east-1").expect("ssm client")
+    }
+
+    #[test]
+    fn ssm_put_parameter_with_fake_transport() {
+        let mut state = FakeTransportState::new(vec![
+            (200, "{\"Version\":2,\"Tier\":\"Standard\"}"),
+            (200, "{\"Version\":3}"),
+        ]);
+        let ctx = Context::new(ContextConfig::new()).expect("context");
+        let client = ssm_client_with_fake(&ctx, &mut state);
+
+        let created = client
+            .put_parameter("/strimserver/tls/server-key", "secret", "SecureString", false)
+            .expect("put parameter");
+        assert_eq!(created.version, 2);
+        assert_eq!(created.tier, "Standard");
+        assert_eq!(state.service, "ssm");
+        assert_eq!(state.region, "us-east-1");
+        assert_eq!(state.method, "POST");
+        assert_eq!(state.path, "/");
+        assert_eq!(state.content_type, "");
+        assert!(state.body.contains("\"Name\":\"/strimserver/tls/server-key\""));
+        assert!(state.body.contains("\"Value\":\"secret\""));
+        assert!(state.body.contains("\"Type\":\"SecureString\""));
+        assert!(state.body.contains("\"Overwrite\":false"));
+
+        let overwritten = client
+            .put_parameter("/strimserver/tls/server-key", "secret2", "SecureString", true)
+            .expect("overwrite parameter");
+        assert_eq!(overwritten.version, 3);
+        assert_eq!(overwritten.tier, "");
+        assert!(state.body.contains("\"Value\":\"secret2\""));
+        assert!(state.body.contains("\"Overwrite\":true"));
+        assert_eq!(state.call_count, 2);
+    }
+
+    #[test]
+    fn ssm_put_parameter_errors_with_fake_transport() {
+        let mut state = FakeTransportState::new(vec![
+            (
+                400,
+                "{\"__type\":\"ParameterAlreadyExists\",\"message\":\"exists\"}",
+            ),
+            (400, "{\"__type\":\"AccessDeniedException\"}"),
+            (200, "{}"),
+        ]);
+        let ctx = Context::new(ContextConfig::new()).expect("context");
+        let client = ssm_client_with_fake(&ctx, &mut state);
+
+        assert_eq!(
+            client.put_parameter("/p", "v", "SecureString", false),
+            Err(17)
+        );
+        assert_eq!(
+            client.put_parameter("/p", "v", "SecureString", true),
+            Err(13)
+        );
+        assert_eq!(
+            client.put_parameter("/p", "v", "SecureString", true),
+            Err(74)
+        );
+        assert_eq!(state.call_count, 3);
+        assert_eq!(
+            client.put_parameter("no-slash", "v", "SecureString", false),
+            Err(22)
+        );
+        assert_eq!(
+            client.put_parameter("/p", "", "SecureString", false),
+            Err(22)
+        );
+        assert_eq!(client.put_parameter("/p", "v", "Secret", false), Err(22));
+        assert_eq!(state.call_count, 3);
     }
 
     #[test]

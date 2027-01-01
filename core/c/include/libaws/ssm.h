@@ -14,6 +14,7 @@ extern "C" {
 #define LIBAWS_SSM_PARAM_DATATYPE_MAX 32
 #define LIBAWS_SSM_PARAM_ARN_MAX 512
 #define LIBAWS_SSM_PARAM_LAST_MODIFIED_MAX 64
+#define LIBAWS_SSM_PARAM_TIER_MAX 32
 #define LIBAWS_SSM_ERROR_CODE_MAX 128
 
 #define LIBAWS_SSM_ERR_AWS_API 121
@@ -38,6 +39,16 @@ int libaws_ssm_get_parameter(libaws_ssm_client *client, const char *name, int wi
                       libaws_ssm_parameter *out);
 
 void libaws_ssm_parameter_free(libaws_ssm_parameter *parameter);
+
+typedef struct libaws_ssm_put_parameter_result {
+    long version;
+    char tier[LIBAWS_SSM_PARAM_TIER_MAX];
+} libaws_ssm_put_parameter_result;
+
+int libaws_ssm_put_parameter(libaws_ssm_client *client, const char *name,
+                             const char *value, const char *type,
+                             int overwrite,
+                             libaws_ssm_put_parameter_result *out);
 
 #ifdef __cplusplus
 }

@@ -388,6 +388,174 @@ static void test_get_parameter_invalid_args(void)
     fake_reset(&f);
 }
 
+static void test_put_parameter_secure_string(void)
+{
+    fake_transport f;
+    memset(&f, 0, sizeof(f));
+    fake_reply(&f, 200, "{\"Version\":3,\"Tier\":\"Standard\"}");
+    libaws_ssm_client *client = make_client(&f);
+    libaws_ssm_put_parameter_result r;
+    memset(&r, 0, sizeof(r));
+    const char *secret = "line1\nline2\"quote";
+
+    int rc = libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                      secret, "SecureString", 0, &r);
+    CHECK_INT(rc, 0);
+    check_request_shape(&f, "AmazonSSM.PutParameter");
+    CHECK_STR(body_str(&f, "Name"), "/strimserver/tls/server-key");
+    CHECK_STR(body_str(&f, "Value"), secret);
+    CHECK_STR(body_str(&f, "Type"), "SecureString");
+
+    yyjson_doc *doc = parse_body(&f);
+    CHECK(doc != NULL);
+    if (doc != NULL) {
+        yyjson_val *overwrite =
+            yyjson_obj_get(yyjson_doc_get_root(doc), "Overwrite");
+        CHECK(yyjson_is_false(overwrite));
+        yyjson_doc_free(doc);
+    }
+    CHECK_INT(r.version, 3);
+    CHECK_STR(r.tier, "Standard");
+
+    libaws_ssm_client_free(client);
+    fake_reset(&f);
+}
+
+static void test_put_parameter_overwrite(void)
+{
+    fake_transport f;
+    memset(&f, 0, sizeof(f));
+    fake_reply(&f, 200, "{\"Version\":4,\"Tier\":\"Advanced\"}");
+    libaws_ssm_client *client = make_client(&f);
+    libaws_ssm_put_parameter_result r;
+    memset(&r, 0, sizeof(r));
+
+    int rc = libaws_ssm_put_parameter(client, "/strimserver/tls/ca-cert",
+                                      "cert-body", "String", 1, &r);
+    CHECK_INT(rc, 0);
+    check_request_shape(&f, "AmazonSSM.PutParameter");
+    CHECK_STR(body_str(&f, "Name"), "/strimserver/tls/ca-cert");
+    CHECK_STR(body_str(&f, "Value"), "cert-body");
+    CHECK_STR(body_str(&f, "Type"), "String");
+
+    yyjson_doc *doc = parse_body(&f);
+    CHECK(doc != NULL);
+    if (doc != NULL) {
+        yyjson_val *overwrite =
+            yyjson_obj_get(yyjson_doc_get_root(doc), "Overwrite");
+        CHECK(yyjson_is_true(overwrite));
+        yyjson_doc_free(doc);
+    }
+    CHECK_INT(r.version, 4);
+    CHECK_STR(r.tier, "Advanced");
+
+    libaws_ssm_client_free(client);
+    fake_reset(&f);
+}
+
+static void test_put_parameter_errors(void)
+{
+    fake_transport f;
+    memset(&f, 0, sizeof(f));
+    libaws_ssm_client *client = make_client(&f);
+    libaws_ssm_put_parameter_result r;
+    memset(&r, 0, sizeof(r));
+
+    fake_reply(&f, 400,
+               "{\"__type\":\"ParameterAlreadyExists\",\"message\":\"exists\"}");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 0, &r),
+              EEXIST);
+    CHECK_INT(r.version, 0);
+    CHECK_STR(r.tier, "");
+
+    fake_reply(&f, 400, "{\"__type\":\"AccessDeniedException\"}");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 0, &r),
+              EACCES);
+
+    fake_reply(&f, 200, "{}");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 1, &r),
+              EBADMSG);
+
+    fake_reply(&f, 200, "{\"Version\":\"3\"}");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 1, &r),
+              EBADMSG);
+
+    fake_reply(&f, 200, "not json");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 1, &r),
+              EBADMSG);
+
+    fake_reply(&f, 200, "{\"Version\":1}");
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 1, &r),
+              0);
+    CHECK_INT(r.version, 1);
+    CHECK_STR(r.tier, "");
+
+    libaws_ssm_client_free(client);
+    fake_reset(&f);
+}
+
+static void test_put_parameter_invalid_args(void)
+{
+    fake_transport f;
+    memset(&f, 0, sizeof(f));
+    libaws_ssm_client *client = make_client(&f);
+    libaws_ssm_put_parameter_result r;
+    memset(&r, 0, sizeof(r));
+    char long_name[LIBAWS_SSM_PARAM_NAME_MAX + 1];
+    memset(long_name, '/', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    CHECK_INT(libaws_ssm_put_parameter(NULL, "/x", "v", "String", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, NULL, "v", "String", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "", "v", "String", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "no-slash", "v", "String", 0,
+                                       &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, long_name, "v", "String", 0,
+                                       &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "/x", NULL, "String", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "/x", "", "String", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "/x", "v", NULL, 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "/x", "v", "Secret", 0, &r),
+              EINVAL);
+    CHECK_INT(libaws_ssm_put_parameter(client, "/x", "v", "String", 0, NULL),
+              EINVAL);
+    CHECK_INT(f.calls, 0);
+
+    libaws_ssm_client_free(client);
+    fake_reset(&f);
+}
+
+static void test_put_parameter_transport_error_propagates(void)
+{
+    fake_transport f;
+    memset(&f, 0, sizeof(f));
+    f.transport_rc = ECONNRESET;
+    libaws_ssm_client *client = make_client(&f);
+    libaws_ssm_put_parameter_result r;
+    memset(&r, 0, sizeof(r));
+
+    CHECK_INT(libaws_ssm_put_parameter(client, "/strimserver/tls/server-key",
+                                       "secret", "SecureString", 0, &r),
+              ECONNRESET);
+
+    libaws_ssm_client_free(client);
+    fake_reset(&f);
+}
+
 static void test_status_to_errno(void)
 {
     CHECK_INT(libaws_ssm_status_to_errno(200, NULL), 0);
@@ -396,6 +564,7 @@ static void test_status_to_errno(void)
     CHECK_INT(libaws_ssm_status_to_errno(400, "ParameterVersionNotFound"), ENOENT);
     CHECK_INT(libaws_ssm_status_to_errno(400, "InvocationDoesNotExist"), ENOENT);
     CHECK_INT(libaws_ssm_status_to_errno(400, "AccessDeniedException"), EACCES);
+    CHECK_INT(libaws_ssm_status_to_errno(400, "ParameterAlreadyExists"), EEXIST);
     CHECK_INT(libaws_ssm_status_to_errno(500, "InternalServerError"), LIBAWS_SSM_ERR_AWS_API);
     CHECK_INT(libaws_ssm_status_to_errno(400, NULL), LIBAWS_SSM_ERR_AWS_API);
     CHECK_INT(libaws_ssm_status_to_errno(0, NULL), LIBAWS_SSM_ERR_AWS_API);
@@ -514,6 +683,11 @@ int main(void)
     test_get_parameter_access_denied();
     test_get_parameter_invalid_response();
     test_get_parameter_invalid_args();
+    test_put_parameter_secure_string();
+    test_put_parameter_overwrite();
+    test_put_parameter_errors();
+    test_put_parameter_invalid_args();
+    test_put_parameter_transport_error_propagates();
     test_status_to_errno();
     test_client_init_and_free();
     test_build_target();

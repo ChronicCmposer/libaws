@@ -109,6 +109,9 @@ int libaws_ssm_status_to_errno(long status, const char *code)
             strcmp(code, "InvocationDoesNotExist") == 0) {
             return ENOENT;
         }
+        if (strcmp(code, "ParameterAlreadyExists") == 0) {
+            return EEXIST;
+        }
         if (strcmp(code, "AccessDeniedException") == 0 ||
             strcmp(code, "AccessDenied") == 0) {
             return EACCES;
@@ -331,4 +334,77 @@ void libaws_ssm_parameter_free(libaws_ssm_parameter *parameter)
     free(parameter->arn);
     free(parameter->data_type);
     memset(parameter, 0, sizeof(*parameter));
+}
+
+static int valid_parameter_type(const char *type)
+{
+    return type != NULL &&
+           (strcmp(type, "String") == 0 ||
+            strcmp(type, "StringList") == 0 ||
+            strcmp(type, "SecureString") == 0);
+}
+
+int libaws_ssm_put_parameter(libaws_ssm_client *client, const char *name,
+                             const char *value, const char *type,
+                             int overwrite,
+                             libaws_ssm_put_parameter_result *out)
+{
+    if (client == NULL || out == NULL || name == NULL || name[0] != '/' ||
+        strlen(name) >= LIBAWS_SSM_PARAM_NAME_MAX || value == NULL ||
+        value[0] == '\0' || !valid_parameter_type(type)) {
+        return EINVAL;
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (doc == NULL) {
+        return ENOMEM;
+    }
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    bool ok = yyjson_mut_obj_add_str(doc, root, "Name", name) &&
+              yyjson_mut_obj_add_str(doc, root, "Value", value) &&
+              yyjson_mut_obj_add_str(doc, root, "Type", type) &&
+              yyjson_mut_obj_add_bool(doc, root, "Overwrite",
+                                      overwrite != 0);
+    if (!ok) {
+        yyjson_mut_doc_free(doc);
+        return ENOMEM;
+    }
+
+    char *body = NULL;
+    size_t body_len = 0;
+    int rc = json_finish(doc, &body, &body_len);
+    if (rc != 0) {
+        return rc;
+    }
+
+    libaws_resp resp = {0};
+    rc = libaws_ssm_call_api(client, "PutParameter", body, body_len, &resp);
+    free(body);
+    if (rc != 0) {
+        libaws_resp_free(&resp);
+        return rc;
+    }
+
+    yyjson_doc *response = libaws_resp_json(&resp);
+    yyjson_val *response_root =
+        response != NULL ? yyjson_doc_get_root(response) : NULL;
+    if (!yyjson_is_obj(response_root)) {
+        libaws_resp_free(&resp);
+        return EBADMSG;
+    }
+    yyjson_val *version = yyjson_obj_get(response_root, "Version");
+    if (version == NULL || !yyjson_is_int(version)) {
+        libaws_resp_free(&resp);
+        return EBADMSG;
+    }
+
+    libaws_ssm_put_parameter_result parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    parsed.version = (long)yyjson_get_int(version);
+    json_copy_string(response_root, "Tier", parsed.tier, sizeof(parsed.tier));
+
+    *out = parsed;
+    libaws_resp_free(&resp);
+    return 0;
 }
